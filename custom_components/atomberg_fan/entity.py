@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Awaitable
 import logging
 
-from .aioatombergfan import AtombergError, DeviceBusy, FanState
+from .aioatombergfan import AtombergError, CommandNotConfirmed, DeviceBusy, FanState
 from bleak.exc import BleakError
 
 from homeassistant.components.bluetooth.passive_update_coordinator import (
@@ -48,22 +48,29 @@ class AtombergFanEntity(PassiveBluetoothCoordinatorEntity[AtombergFanCoordinator
     def available(self) -> bool:
         return super().available and self.coordinator.state is not None
 
-    async def _send(self, command: Awaitable[object], *, read_back: bool = True) -> None:
-        """Run a command; then read the state back, as the fan's own report
-        can be missed. Failures show as a translated error (a toast)."""
+    async def _send(self, command: Awaitable[object]) -> None:
+        """Run a command or a read someone asked for. A command returns once
+        it is acknowledged; the library reads the state back in the
+        background. Failures show as a translated error (a toast)."""
         try:
             await command
         except DeviceBusy as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="device_busy"
             ) from err
+        except CommandNotConfirmed as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="command_not_confirmed"
+            ) from err
         except (AtombergError, BleakError, TimeoutError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="cannot_connect"
             ) from err
-        if not read_back:
-            return
+
+    async def async_update(self) -> None:
+        """update_entity: read the fan now (sharing a read in progress).
+        Home Assistant only logs a failure, so it is logged here briefly."""
         try:
-            await self.coordinator.fan.async_refresh()
+            await self.coordinator.fan.async_refresh(user=True)
         except (AtombergError, BleakError, TimeoutError) as err:
-            _LOGGER.debug("Read-back after a command failed: %s", err)
+            _LOGGER.warning("Could not update %s: %s", self.coordinator.fan.address, err)

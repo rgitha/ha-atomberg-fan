@@ -25,6 +25,7 @@ Diagnostic:
 |---|---|
 | Identify | Blinks the speed LEDs, to find which fan this is |
 | Update status | Reads the fan now |
+| Connection status | **OK** while the fan is heard and the last exchange with it succeeded; **Unreachable** after any failure, until the next success |
 | Updated last | When the fan last reported its state |
 | Signal strength | Signal strength of the fan's Bluetooth |
 | Connection link | Whether the Bluetooth link is open (**Active** or **Idle**). Disabled by default |
@@ -44,17 +45,21 @@ restart Home Assistant.
 ## Setup
 
 Fans in range are found automatically and offered under **Settings → Devices & services**.
-Or choose **Add integration → Atomberg Fan** and pick a fan, or enter its Bluetooth address.
+Choose **Add**, then on the **Set up fan** form choose a connection mode (you can change it
+later under **Configure**):
 
-Then choose how it connects:
+- **Connect when needed**: the fan is polled periodically, so there's no persistent
+  connection. Changes made with the remote show within about a minute.
+- **Stay connected**: a persistent connection. Changes made with the remote show at once,
+  but it uses one Bluetooth connection slot all the time (most proxies have three).
+- **Identify**: just blink its LEDs first, to tell which fan this is. The form stays open.
 
-- **Set up: connect when needed** connects only to send a command or check the fan. Changes
-  made with the remote show within about a minute.
-- **Set up: stay connected** shows changes made with the remote at once, but uses one
-  Bluetooth connection slot all the time (most proxies have three).
+To add a fan that wasn't found automatically, choose **Add integration → Atomberg Fan**. The
+**Select fan** form lists fans in range that aren't set up yet; choose one, or **Other** and
+enter its Bluetooth address, then choose the connection mode in the same way.
 
-Not sure which fan is which? Choose **Blink its LEDs**: its speed LEDs blink a few times, then
-go back to how they were.
+Fans you've set as ignored aren't listed, and a note says so. To set one up, remove it from
+the ignored list under **Devices & services**, or enter its address under **Other**.
 
 ## Options
 
@@ -70,6 +75,11 @@ minute.
 
 When staying connected, every change shows at once, and the link is reopened when the fan is
 heard after it drops. The fan is still read once a minute, for its extra details.
+
+A command gets 5 seconds to connect and 5 seconds for the fan to confirm it. The control
+updates as soon as the fan confirms, then the fan is read back in the background to check.
+If the fan doesn't confirm, you see "The fan didn't confirm the command." and the fan is
+still read back, in case it acted anyway.
 
 ## Known limitations
 

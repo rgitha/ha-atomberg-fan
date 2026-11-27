@@ -41,4 +41,4 @@ class AtombergUpdateStatus(AtombergFanEntity, ButtonEntity):
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     async def async_press(self) -> None:
-        await self._send(self.coordinator.fan.async_refresh(user=True), read_back=False)
+        await self._send(self.coordinator.fan.async_refresh(user=True))
