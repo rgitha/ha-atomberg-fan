@@ -53,6 +53,12 @@
         "state": {
           "on": "mdi:bluetooth-connect"
         }
+      },
+      "connection_status": {
+        "default": "mdi:lan-disconnect",
+        "state": {
+          "on": "mdi:lan-connect"
+        }
       }
     }
   }

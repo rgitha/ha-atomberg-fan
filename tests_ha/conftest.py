@@ -46,6 +46,7 @@ class FakeClient:
         self.fail_connect = False
         self.on_disconnect = None
         self.string_reads = 0
+        self.state_reads = 0  # 4-byte state reads: one per state read
         self.connects = 0
 
     async def disconnect(self) -> None:
@@ -76,6 +77,7 @@ class FakeClient:
 
     async def read_gatt_char(self, uuid):
         if uuid == CMD_CHAR:
+            self.state_reads += 1
             return self.state_bytes()
         self.string_reads += 1
         return (
@@ -100,6 +102,8 @@ def client(monkeypatch) -> FakeClient:
     monkeypatch.setattr(devmod, "CONNECT_SETTLE", 0.0)
     monkeypatch.setattr(devmod, "IDLE_DISCONNECT", 0.0)
     monkeypatch.setattr(devmod, "IDENTIFY_INTERVAL", 0.0)
+    monkeypatch.setattr(devmod, "RECONNECT_GAP", 0.0)  # the gap is tested in the library
+    monkeypatch.setattr(devmod, "_LINK_DOWN_AT", {})
     return fake
 
 
@@ -118,7 +122,7 @@ def make_entry(hass, options=None) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Bedroom",
-        unique_id=ADDRESS,
+        unique_id=ADDRESS.lower(),  # format_mac
         data={"address": ADDRESS, "series": "R1", "device_id": "34cdb0c8cd24"},
         options=options or {},
     )

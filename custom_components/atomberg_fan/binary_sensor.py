@@ -1,4 +1,5 @@
-"""Diagnostic binary sensors: Wi-Fi configured (best guess) and the Bluetooth link."""
+"""Diagnostic binary sensors: connection status, Wi-Fi configured (best guess)
+and the Bluetooth link."""
 from __future__ import annotations
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
@@ -18,7 +19,33 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
-    async_add_entities([AtombergWifiConfigured(coordinator), AtombergLink(coordinator)])
+    async_add_entities(
+        [
+            AtombergConnectionStatus(coordinator),
+            AtombergWifiConfigured(coordinator),
+            AtombergLink(coordinator),
+        ]
+    )
+
+
+class AtombergConnectionStatus(AtombergFanEntity, BinarySensorEntity):
+    """OK while the fan is heard and the last exchange with it succeeded;
+    Unreachable after any failure, until the next success."""
+
+    _key = "connection_status"
+    _attr_translation_key = "connection_status"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def is_on(self) -> bool | None:
+        if not self.coordinator.available:
+            return False
+        ok = self.coordinator.fan.exchange_ok
+        return None if ok is None else ok
 
 
 class AtombergWifiConfigured(AtombergFanEntity, BinarySensorEntity):

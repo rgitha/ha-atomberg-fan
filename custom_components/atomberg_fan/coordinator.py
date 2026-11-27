@@ -72,6 +72,7 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             super().async_start(),
             self.fan.add_callback(self._on_state),
             self.fan.add_link_callback(self._on_link),
+            self.fan.add_exchange_callback(self._on_exchange),
             async_track_time_interval(
                 self.hass, self._async_check, timedelta(seconds=CHECK_INTERVAL)
             ),
@@ -91,6 +92,10 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
     def _on_state(self, _state: FanState) -> None:
         self.last_update = dt_util.utcnow()
         self.async_update_listeners()
+
+    @callback
+    def _on_exchange(self, _ok: bool) -> None:
+        self.async_update_listeners()  # Connection status
 
     @callback
     def _on_link(self, up: bool) -> None:

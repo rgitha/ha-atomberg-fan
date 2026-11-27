@@ -168,7 +168,7 @@ async def test_diagnostic_entities(hass, bluetooth, client, adverts):
     assert runtime.attributes["unit_of_measurement"] == "h"
     assert round(float(runtime.state)) == 3206  # 11541641 s
     assert registry.async_get("sensor.bedroom_signal_strength").unique_id == (
-        f"{entry.unique_id}_signal_strength"
+        f"{entry.data['address']}_signal_strength"
     )
     for entity_id in ("sensor.bedroom_updated_last", "button.bedroom_identify",
                       "button.bedroom_update_status"):
@@ -181,7 +181,7 @@ async def test_connection_link_is_disabled_by_default_and_follows_the_link(
     entry = make_entry(hass, {"persistent": True})
     registry = er.async_get(hass)
     registry.async_get_or_create(
-        "binary_sensor", "atomberg_fan", f"{entry.unique_id}_connection_link",
+        "binary_sensor", "atomberg_fan", f"{entry.data['address']}_connection_link",
         config_entry=entry, suggested_object_id="bedroom_connection_link", disabled_by=None,
     )
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -206,11 +206,11 @@ async def test_update_status_reads_now(hass, bluetooth, client, adverts):
     await setup(hass, bluetooth)
     await heard(hass, adverts)
     await settle(hass)
-    reads = client.string_reads
+    reads = client.state_reads
     await hass.services.async_call(
         "button", "press", {"entity_id": "button.bedroom_update_status"}, blocking=True
     )
-    assert client.string_reads == reads + 1
+    assert client.state_reads == reads + 1
     assert client.writes == []
 
     client.fail_connect = True
@@ -236,21 +236,21 @@ async def test_reads_once_a_minute_without_new_adverts(hass, bluetooth, client, 
     entry = await setup(hass, bluetooth)
     await heard(hass, adverts)  # the one advert Home Assistant passes on
     await settle(hass)
-    assert client.string_reads == 1
+    assert client.state_reads == 1
 
     clock[0] += 30
     await tick(hass, 11)
-    assert client.string_reads == 1  # not due yet
+    assert client.state_reads == 1  # not due yet
 
     clock[0] += 31
     await tick(hass, 22)
-    assert client.string_reads == 2  # a minute on: read, with no new advert
+    assert client.state_reads == 2  # a minute on: read, with no new advert
     assert not client.is_connected
 
     entry.runtime_data._available = False  # no longer heard
     clock[0] += 120
     await tick(hass, 33)
-    assert client.string_reads == 2
+    assert client.state_reads == 2
 
 
 async def test_failed_read_is_retried_a_minute_later(hass, bluetooth, client, adverts, clock):
@@ -267,7 +267,7 @@ async def test_failed_read_is_retried_a_minute_later(hass, bluetooth, client, ad
     client.fail_connect = False
     clock[0] += 31
     await tick(hass, 22)
-    assert client.connects == 2 and client.string_reads == 1
+    assert client.connects == 2 and client.state_reads == 1
 
 
 async def test_stay_connected_reads_once_a_minute_and_reconnects(
@@ -276,11 +276,11 @@ async def test_stay_connected_reads_once_a_minute_and_reconnects(
     await setup(hass, bluetooth, options={"persistent": True})
     await heard(hass, adverts)
     await settle(hass)
-    assert client.is_connected and client.string_reads == 1
+    assert client.is_connected and client.state_reads == 1
 
     clock[0] += 61
     await tick(hass, 11)
-    assert client.string_reads == 2 and client.connects == 1  # same link
+    assert client.state_reads == 2 and client.connects == 1  # same link
 
     await client.disconnect()  # the link drops
     await tick(hass, 22)  # past the read cooldown
@@ -353,21 +353,21 @@ async def test_a_recent_read_pushes_back_the_background_read(hass, bluetooth, cl
     await setup(hass, bluetooth)
     await heard(hass, adverts)
     await settle(hass)
-    assert client.string_reads == 1
+    assert client.state_reads == 1
 
     clock[0] += 50
     await hass.services.async_call(
         "button", "press", {"entity_id": "button.bedroom_update_status"}, blocking=True
     )
-    assert client.string_reads == 2
+    assert client.state_reads == 2
 
     clock[0] += 20  # 70 s after the background read, 20 s after Update status
     await tick(hass, 11)
-    assert client.string_reads == 2
+    assert client.state_reads == 2
 
     clock[0] += 41  # a minute after Update status
     await tick(hass, 22)
-    assert client.string_reads == 3
+    assert client.state_reads == 3
 
 
 async def test_a_failed_read_closes_the_link(hass, bluetooth, client, adverts):
@@ -394,3 +394,61 @@ async def test_a_failed_read_closes_the_link(hass, bluetooth, client, adverts):
         "button", "press", {"entity_id": "button.bedroom_update_status"}, blocking=True
     )
     assert client.connects == after_failure + 1  # a fresh link
+
+
+async def test_connection_status_follows_exchanges(hass, bluetooth, client, adverts):
+    await setup(hass, bluetooth)
+    entity = er.async_get(hass).async_get("binary_sensor.bedroom_connection_status")
+    assert entity.disabled_by is None and entity.entity_category == "diagnostic"
+    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "unknown"
+
+    await heard(hass, adverts)
+    await settle(hass)
+    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "on"  # OK
+
+    client.fail_connect = True
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("light", "turn_on", {"entity_id": "light.bedroom_led"}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "off"  # Unreachable
+
+    client.fail_connect = False
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.bedroom_update_status"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "on"
+
+
+async def test_unconfirmed_command_shows_its_own_error(hass, bluetooth, client, adverts):
+    from custom_components.atomberg_fan.aioatombergfan import device as devmod
+
+    await setup(hass, bluetooth)
+    await heard(hass, adverts)
+    await settle(hass)
+
+    async def _no_response(_uuid, data, response=True):
+        await asyncio.sleep(1)
+
+    with patch.object(devmod, "ACK_TIMEOUT", 0.05), patch.object(client, "write_gatt_char", _no_response):
+        with pytest.raises(HomeAssistantError) as err:
+            await hass.services.async_call(
+                "light", "turn_on", {"entity_id": "light.bedroom_led"}, blocking=True
+            )
+    assert err.value.translation_key == "command_not_confirmed"
+    await settle(hass)
+    assert hass.states.get("light.bedroom_led").state == "off"  # not applied; read back
+
+
+async def test_update_entity_reads_the_fan_now(hass, bluetooth, client, adverts):
+    from homeassistant.setup import async_setup_component
+
+    assert await async_setup_component(hass, "homeassistant", {})
+    await setup(hass, bluetooth)
+    await heard(hass, adverts)
+    await settle(hass)
+    reads = client.state_reads
+    await hass.services.async_call(
+        "homeassistant", "update_entity", {"entity_id": "fan.bedroom"}, blocking=True
+    )
+    assert client.state_reads == reads + 1

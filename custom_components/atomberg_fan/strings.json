@@ -3,30 +3,32 @@
     "flow_title": "{name}",
     "step": {
       "confirm": {
-        "title": "Set up {name}",
-        "description": "Set up the fan at {address}? Home Assistant will connect to check that it responds.\n\n**Connect when needed:** connects only to send a command or check the fan. Changes made with the remote show within about a minute.\n\n**Stay connected:** changes made with the remote show at once, but it uses one Bluetooth connection slot all the time (most proxies have three).\n\nYou can change this later under Configure.\n\nNot sure which fan this is? Blink its LEDs to find it.{note}",
-        "menu_options": {
-          "identify": "Blink its LEDs",
-          "setup_on_demand": "Set up: connect when needed",
-          "setup_persistent": "Set up: stay connected"
+        "title": "Set up fan",
+        "description": "**{device}**\n\nHome Assistant will connect to the fan to set it up.\n\nChoose a connection mode (you can change this later under Configure):",
+        "data": {
+          "action": "Connection mode"
         }
       },
       "user": {
-        "description": "Choose a fan in range, or enter its Bluetooth address.",
+        "title": "Select fan",
+        "description": "Set up fans that weren't discovered automatically. Home Assistant will connect to the fan to set it up.{ignored_note}\n\nChoose a connection mode (you can change this later under Configure):",
         "data": {
-          "address": "Fan"
-        }
-      },
-      "manual": {
-        "description": "Enter the fan's Bluetooth address, e.g. 34:CD:B0:C8:CD:26. The fan must be within range of a Bluetooth adapter or proxy.",
-        "data": {
-          "address": "Bluetooth address"
+          "device": "Fan",
+          "address": "Bluetooth address",
+          "action": "Connection mode"
+        },
+        "data_description": {
+          "address": "Example 34:CD:B0:C8:CD:26"
         }
       }
     },
     "error": {
-      "not_found": "No fan with this address is in range.",
-      "invalid_address": "Enter an address like 34:CD:B0:C8:CD:26."
+      "cannot_connect": "Couldn't connect. Move the fan's Bluetooth adapter or proxy closer and try again.",
+      "no_reply": "The fan connected but didn't report its state.",
+      "unknown": "Unexpected error.",
+      "identify_failed": "Couldn't blink its LEDs: the fan didn't respond.",
+      "invalid_address": "Enter an address like 34:CD:B0:C8:CD:26.",
+      "not_found": "No fan with this address is in range."
     },
     "abort": {
       "already_configured": "This fan is already added.",
@@ -115,6 +117,13 @@
           "on": "Active",
           "off": "Idle"
         }
+      },
+      "connection_status": {
+        "name": "Connection status",
+        "state": {
+          "on": "OK",
+          "off": "Unreachable"
+        }
       }
     }
   },
@@ -127,6 +136,18 @@
     },
     "not_found": {
       "message": "The fan ({address}) isn't in range of a Bluetooth adapter or proxy."
+    },
+    "command_not_confirmed": {
+      "message": "The fan didn't confirm the command."
+    }
+  },
+  "selector": {
+    "action": {
+      "options": {
+        "setup_on_demand": "Connect when needed: the fan is polled periodically, so there's no persistent connection. Changes made with the remote show within about a minute.",
+        "setup_persistent": "Stay connected: a persistent connection. Changes made with the remote show at once, but it uses one Bluetooth connection slot all the time.",
+        "identify": "Identify: just blink its LEDs first."
+      }
     }
   }
 }
