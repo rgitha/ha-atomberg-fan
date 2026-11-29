@@ -71,6 +71,7 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._unsubs = [
             super().async_start(),
             self.fan.add_callback(self._on_state),
+            self.fan.add_command_callback(self._on_command),
             self.fan.add_link_callback(self._on_link),
             self.fan.add_exchange_callback(self._on_exchange),
             async_track_time_interval(
@@ -91,6 +92,12 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
     @callback
     def _on_state(self, _state: FanState) -> None:
         self.last_update = dt_util.utcnow()
+        self.async_update_listeners()
+
+    @callback
+    def _on_command(self, _fields: dict[str, object]) -> None:
+        """A command was acknowledged: its controls show it. Not a report
+        from the fan, so Updated last stays as it is."""
         self.async_update_listeners()
 
     @callback
