@@ -452,3 +452,19 @@ async def test_update_entity_reads_the_fan_now(hass, bluetooth, client, adverts)
         "homeassistant", "update_entity", {"entity_id": "fan.bedroom"}, blocking=True
     )
     assert client.state_reads == reads + 1
+
+
+async def test_a_command_does_not_change_updated_last(hass, bluetooth, client, adverts):
+    await setup(hass, bluetooth)
+    await heard(hass, adverts)
+    await settle(hass)
+    before = hass.states.get("sensor.bedroom_updated_last").state
+    with patch(
+        "custom_components.atomberg_fan.aioatombergfan.AtombergFan._schedule_read_back"
+    ):  # no read-back, to see the command alone
+        await hass.services.async_call(
+            "light", "turn_on", {"entity_id": "light.bedroom_led"}, blocking=True
+        )
+    await hass.async_block_till_done()
+    assert hass.states.get("light.bedroom_led").state == "on"
+    assert hass.states.get("sensor.bedroom_updated_last").state == before
