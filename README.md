@@ -87,6 +87,10 @@ still read back, in case it acted anyway.
   tested so far.
 - No brightness or colour control on the Renesa: its LED is on or off.
 - A phone connected to the fan over Bluetooth can block Home Assistant from connecting.
+- Use an ESPHome Bluetooth proxy. With a Bluetooth adapter on the Home Assistant host the fan
+  can stop responding after a few connections, until it's power-cycled. A fix is pending.
+- Changes made with the remote show at once only through a proxy. With an adapter they show
+  within about a minute, even when staying connected.
 
 ## Removal
 

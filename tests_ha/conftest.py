@@ -33,9 +33,20 @@ def no_deps():
         yield
 
 
+class FakeProxyApi:
+    """The ESPHome proxy calls the library makes: forwarding notifications."""
+
+    def __init__(self, client: FakeClient) -> None:
+        self._client = client
+
+    async def bluetooth_gatt_start_notify(self, _address, handle, on_data):
+        self._client.notify = lambda _sender, data: on_data(handle, bytes(data))
+        return lambda: None
+
+
 class FakeClient:
-    """Stands in for BleakClient: applies commands like the R1 does, and
-    reports the new state as a notification."""
+    """Stands in for BleakClient through an ESPHome proxy: applies commands
+    like the R1 does, and reports the new state as a notification."""
 
     def __init__(self) -> None:
         self.is_connected = False
@@ -48,14 +59,20 @@ class FakeClient:
         self.string_reads = 0
         self.state_reads = 0  # 4-byte state reads: one per state read
         self.connects = 0
+        # The bleak-esphome internals the library looks for, and the state
+        # characteristic (no Service Changed: covered by the library's tests).
+        self._backend = SimpleNamespace(
+            _client=FakeProxyApi(self), _address_as_int=0x34CDB0C8CD26, _notify_cancels={}
+        )
+        cmd_char = SimpleNamespace(handle=0x10)
+        self.services = SimpleNamespace(
+            get_characteristic=lambda uuid: cmd_char if uuid == CMD_CHAR else None
+        )
 
     async def disconnect(self) -> None:
         self.is_connected = False
         if self.on_disconnect:
             self.on_disconnect(self)
-
-    async def start_notify(self, _uuid, handler) -> None:
-        self.notify = handler
 
     def state_bytes(self) -> bytearray:
         return bytearray([self.flags, 0, self.timer, 0])
