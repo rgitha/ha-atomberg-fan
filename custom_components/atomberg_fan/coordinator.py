@@ -6,16 +6,24 @@ The fan is read about once a minute while it is in range: every
 ``STALE_AFTER``. Home Assistant passes on an advertisement only when its
 contents change, and the fan's never do (just its name), so a timer is
 needed; an advertisement that does come through (the fan heard again after a
-gap) also starts a read when one is due. A failed read is retried a minute
-later.
+gap) also starts a read when one is due. After failed background reads in a
+row, the next waits ``FAILED_READ_BACKOFF`` (2, 3, then 5 minutes), so a fan
+that can't be reached doesn't keep a proxy busy; any successful exchange
+(a read, a command, Update status) resets it.
 
 Changes the fan reports while the link is open (commands, the remote) update
 the entities straight away. With Stay connected, the link stays open, so
 every change shows at once; the fan is still read once a minute, for its
 extra details, and straight away when the link drops after a good read.
+
+Background reads run one at a time across all fans (``_BACKGROUND_READS``),
+so fans that fall due together (they all start with Home Assistant) don't
+all connect at once through one proxy. Commands, Update status and Identify
+never wait for it.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
@@ -31,13 +39,17 @@ from homeassistant.components.bluetooth.active_update_coordinator import (
 from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
+from homeassistant.util.hass_dict import HassKey
 
-from .const import CHECK_INTERVAL, STALE_AFTER
+from .const import CHECK_INTERVAL, DOMAIN, FAILED_READ_BACKOFF, STALE_AFTER
 
 if TYPE_CHECKING:
     from . import AtombergFanConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+
+# One background read at a time, across all fans.
+_BACKGROUND_READS: HassKey[asyncio.Lock] = HassKey(f"{DOMAIN}_background_reads")
 
 
 class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
@@ -57,9 +69,11 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         )
         self.config_entry = entry
         self.fan = fan
-        self.last_update: datetime | None = None
+        self.last_update: datetime | None = None  # the last full read (Updated last)
+        self._last_full_read: float | None = None  # fan.last_read when last_update was set
         self._unsubs: list[CALLBACK_TYPE] = []
         self._stopped = False
+        self._failed_reads = 0  # background reads failed in a row
 
     @property
     def state(self) -> FanState | None:
@@ -91,7 +105,12 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
 
     @callback
     def _on_state(self, _state: FanState) -> None:
-        self.last_update = dt_util.utcnow()
+        """The fan reported its state. Updated last follows full reads only
+        (a background read, Update status, Identify): a command's
+        confirmation reports just the controls, not the extra details."""
+        if self.fan.last_read is not None and self.fan.last_read != self._last_full_read:
+            self._last_full_read = self.fan.last_read
+            self.last_update = dt_util.utcnow()
         self.async_update_listeners()
 
     @callback
@@ -101,7 +120,9 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self.async_update_listeners()
 
     @callback
-    def _on_exchange(self, _ok: bool) -> None:
+    def _on_exchange(self, ok: bool) -> None:
+        if ok:
+            self._failed_reads = 0  # reachable again: no back-off
         self.async_update_listeners()  # Connection status
 
     @callback
@@ -115,16 +136,19 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             return False
         if not self._available:  # not heard: out of range
             return False
-        if self.fan.persistent and not self.fan.connected and self.last_poll_successful:
-            return True  # the link dropped after a good read
-        # Due a minute after the last successful read from any source (a
-        # background read, Update status, a command's read-back) or the last
-        # background attempt, whichever is later: a failed attempt waits a
-        # minute, and a recent read pushes the next one back.
+        if self.fan.persistent and not self.fan.connected and not self._failed_reads:
+            return True  # the link dropped, and the last background read didn't fail
+        # Due a minute after the last successful full read (a background
+        # read or Update status) or the last background attempt, whichever
+        # is later, so a recent read pushes the next one back. After failed
+        # attempts in a row, longer: FAILED_READ_BACKOFF.
         times = [t for t in (self.fan.last_read, self._last_poll) if t is not None]
         if not times:
             return True
-        return monotonic_time_coarse() - max(times) >= STALE_AFTER
+        wait = STALE_AFTER
+        if self._failed_reads:
+            wait = FAILED_READ_BACKOFF[min(self._failed_reads, len(FAILED_READ_BACKOFF)) - 1]
+        return monotonic_time_coarse() - max(times) >= wait
 
     @callback
     def _async_check(self, _now: datetime | None = None) -> None:
@@ -172,5 +196,16 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         return self._is_due()
 
     async def _poll(self, _service_info: bluetooth.BluetoothServiceInfoBleak) -> None:
-        # Failures are logged by the base class, and retried a minute later.
-        await self.fan.async_refresh()
+        lock = self.hass.data.setdefault(_BACKGROUND_READS, asyncio.Lock())
+        async with lock:
+            if not self._is_due():
+                return  # read meanwhile (Update status), or stopped
+            try:
+                await self.fan.async_refresh()
+            except Exception:  # noqa: BLE001 - logged by the device code
+                self._failed_reads += 1
+                wait = FAILED_READ_BACKOFF[min(self._failed_reads, len(FAILED_READ_BACKOFF)) - 1]
+                _LOGGER.debug(
+                    "%s: background read failed (%d in a row); next one in %g s",
+                    self.address, self._failed_reads, wait,
+                )

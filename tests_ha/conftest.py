@@ -39,7 +39,7 @@ class FakeProxyApi:
     def __init__(self, client: FakeClient) -> None:
         self._client = client
 
-    async def bluetooth_gatt_start_notify(self, _address, handle, on_data):
+    async def bluetooth_gatt_start_notify(self, _address, handle, on_data, _timeout=10.0):
         self._client.notify = lambda _sender, data: on_data(handle, bytes(data))
         return lambda: None
 
@@ -117,7 +117,6 @@ def client(monkeypatch) -> FakeClient:
 
     monkeypatch.setattr(devmod, "_raw_connect", _connect)
     monkeypatch.setattr(devmod, "CONNECT_SETTLE", 0.0)
-    monkeypatch.setattr(devmod, "IDLE_DISCONNECT", 0.0)
     monkeypatch.setattr(devmod, "IDENTIFY_INTERVAL", 0.0)
     monkeypatch.setattr(devmod, "RECONNECT_GAP", 0.0)  # the gap is tested in the library
     monkeypatch.setattr(devmod, "_LINK_DOWN_AT", {})
