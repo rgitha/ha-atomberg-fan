@@ -26,7 +26,7 @@ async def heard(hass, adverts):
 
 
 async def settle(hass):
-    await asyncio.sleep(0.01)  # idle disconnect
+    await asyncio.sleep(0.01)  # confirmations and link closes
     await hass.async_block_till_done()
 
 
@@ -253,21 +253,64 @@ async def test_reads_once_a_minute_without_new_adverts(hass, bluetooth, client, 
     assert client.state_reads == 2
 
 
-async def test_failed_read_is_retried_a_minute_later(hass, bluetooth, client, adverts, clock):
+async def test_failed_reads_back_off(hass, bluetooth, client, adverts, clock):
     await setup(hass, bluetooth)
     client.fail_connect = True
     await heard(hass, adverts)
     await settle(hass)
     assert client.connects == 1
 
-    clock[0] += 30
-    await tick(hass, 11)
-    assert client.connects == 1
+    seconds = 0
+    for wait, connects in ((120, 2), (180, 3), (300, 4), (300, 5)):
+        clock[0] += wait - 1
+        seconds += 11
+        await tick(hass, seconds)
+        assert client.connects == connects - 1  # not yet
+        clock[0] += 1
+        seconds += 11
+        await tick(hass, seconds)
+        assert client.connects == connects
 
     client.fail_connect = False
-    clock[0] += 31
+    clock[0] += 300
+    seconds += 11
+    await tick(hass, seconds)
+    assert client.state_reads == 1  # reached: back to once a minute
+    clock[0] += 61
+    seconds += 11
+    await tick(hass, seconds)
+    assert client.state_reads == 2
+
+
+async def test_a_command_resets_the_back_off(hass, bluetooth, client, adverts, clock):
+    await setup(hass, bluetooth)
+    client.fail_connect = True
+    await heard(hass, adverts)
+    await settle(hass)
+    clock[0] += 120
+    await tick(hass, 11)
+    assert client.connects == 2  # failed twice: next in 3 minutes
+
+    client.fail_connect = False
+    coordinator = hass.config_entries.async_entries("atomberg_fan")[0].runtime_data
+    await coordinator.fan.set_power(True)  # never read, so no entity to press
+    await settle(hass)
+    connects = client.connects
+    clock[0] += 61
     await tick(hass, 22)
-    assert client.connects == 2 and client.state_reads == 1
+    assert client.connects == connects + 1  # a minute on, not three
+
+
+async def test_stay_connected_backs_off_too(hass, bluetooth, client, adverts, clock):
+    await setup(hass, bluetooth, options={"persistent": True})
+    client.fail_connect = True
+    await heard(hass, adverts)
+    await settle(hass)
+    assert client.connects == 1
+    for seconds in (11, 22, 33):
+        clock[0] += 11
+        await tick(hass, seconds)
+    assert client.connects == 1  # no reconnect every check while it fails
 
 
 async def test_stay_connected_reads_once_a_minute_and_reconnects(
@@ -339,14 +382,38 @@ async def test_heard_recently_names_the_proxy(hass, bluetooth, client, adverts):
         assert heard() is None
 
 
-async def test_connect_when_needed_never_subscribes(hass, bluetooth, client, adverts):
+async def test_connect_when_needed_is_confirmed_by_the_proxy_notification(
+    hass, bluetooth, client, adverts
+):
     await setup(hass, bluetooth)
     await heard(hass, adverts)
     await settle(hass)
+    reads = client.state_reads
     await hass.services.async_call("fan", "turn_on", {"entity_id": "fan.bedroom"}, blocking=True)
     await settle(hass)
-    assert client.notify is None
-    assert hass.states.get("fan.bedroom").state == "on"  # from the read-back
+    assert client.notify is not None  # forwarded by the proxy: nothing written to the fan
+    assert client.state_reads == reads  # the notification confirmed it: no read-back
+    assert hass.states.get("fan.bedroom").state == "on"
+    assert not client.is_connected  # closed once confirmed
+
+
+async def test_background_reads_run_one_at_a_time(hass, bluetooth, client, adverts):
+    from custom_components.atomberg_fan.coordinator import _BACKGROUND_READS
+
+    await setup(hass, bluetooth)
+    await heard(hass, adverts)
+    await settle(hass)
+    lock = hass.data[_BACKGROUND_READS]
+    coordinator = hass.config_entries.async_entries("atomberg_fan")[0].runtime_data
+    reads = client.state_reads
+    coordinator.fan.last_read = None  # due again
+    coordinator._last_poll = None
+    async with lock:  # another fan's background read
+        poll = hass.async_create_task(coordinator._poll(None))
+        await asyncio.sleep(0.05)
+        assert client.state_reads == reads  # waits its turn
+    await poll
+    assert client.state_reads == reads + 1
 
 
 async def test_a_recent_read_pushes_back_the_background_read(hass, bluetooth, client, adverts, clock):
@@ -458,13 +525,33 @@ async def test_a_command_does_not_change_updated_last(hass, bluetooth, client, a
     await setup(hass, bluetooth)
     await heard(hass, adverts)
     await settle(hass)
-    before = hass.states.get("sensor.bedroom_updated_last").state
-    with patch(
-        "custom_components.atomberg_fan.aioatombergfan.AtombergFan._schedule_read_back"
-    ):  # no read-back, to see the command alone
-        await hass.services.async_call(
-            "light", "turn_on", {"entity_id": "light.bedroom_led"}, blocking=True
-        )
-    await hass.async_block_till_done()
+    coordinator = hass.config_entries.async_entries("atomberg_fan")[0].runtime_data
+    before = coordinator.last_update
+    assert before is not None
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": "light.bedroom_led"}, blocking=True
+    )
+    await settle(hass)  # confirmed by the proxy's notification
     assert hass.states.get("light.bedroom_led").state == "on"
-    assert hass.states.get("sensor.bedroom_updated_last").state == before
+    assert coordinator.last_update is before
+
+    client._backend = None  # an adapter: confirmed by reading the controls back
+    reads = client.state_reads
+    await hass.services.async_call(
+        "light", "turn_off", {"entity_id": "light.bedroom_led"}, blocking=True
+    )
+    await settle(hass)
+    assert client.state_reads == reads + 1
+    assert coordinator.last_update is before
+
+
+async def test_a_full_read_changes_updated_last(hass, bluetooth, client, adverts):
+    await setup(hass, bluetooth)
+    await heard(hass, adverts)
+    await settle(hass)
+    coordinator = hass.config_entries.async_entries("atomberg_fan")[0].runtime_data
+    before = coordinator.last_update
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.bedroom_update_status"}, blocking=True
+    )
+    assert coordinator.last_update is not None and coordinator.last_update is not before

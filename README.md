@@ -26,7 +26,7 @@ Diagnostic:
 | Identify | Blinks the speed LEDs, to find which fan this is |
 | Update status | Reads the fan now |
 | Connection status | **OK** while the fan is heard and the last exchange with it succeeded; **Unreachable** after any failure, until the next success |
-| Updated last | When the fan last reported its state |
+| Updated last | When the fan's full state, extra details included, was last read |
 | Signal strength | Signal strength of the fan's Bluetooth |
 | Connection link | Whether the Bluetooth link is open (**Active** or **Idle**). Disabled by default |
 | Motor speed, Voltage, Current, Board temperature, Runtime, Restarts, Wi-Fi configured | Extra details the fan reports. Their meanings are best guesses, not yet confirmed |
@@ -67,19 +67,35 @@ the ignored list under **Devices & services**, or enter its address under **Othe
 
 ## How updates work
 
-The fan is read about once a minute while it's in range.
+**Reading the fan.** Each fan is read about once a minute while it's in range: all its
+controls plus the extra details. Only one fan is read at a time, so fans that fall due
+together take turns instead of all connecting through one proxy at once. **Update status**
+reads a fan straight away and doesn't wait its turn.
 
-When connecting when needed, Home Assistant connects for each command and for each read, and
-drops the link a few seconds later. So a change made with the remote shows within about a
-minute.
+If a fan can't be reached, it's tried again after 2 minutes, then 3, then every 5 minutes,
+so it doesn't keep a proxy busy. It's back to once a minute as soon as anything gets
+through to it, including a command or **Update status**.
 
-When staying connected, every change shows at once, and the link is reopened when the fan is
-heard after it drops. The fan is still read once a minute, for its extra details.
+**Commands.** A command gets 5 seconds to connect and 5 seconds for the fan to confirm it.
+The control updates as soon as the fan confirms. The fan's actual state is then checked
+before the link closes:
 
-A command gets 5 seconds to connect and 5 seconds for the fan to confirm it. The control
-updates as soon as the fan confirms, then the fan is read back in the background to check.
-If the fan doesn't confirm, you see "The fan didn't confirm the command." and the fan is
-still read back, in case it acted anyway.
+- Through an ESPHome Bluetooth proxy, the fan reports its new state by itself within a
+  fraction of a second, and that report is used.
+- With a Bluetooth adapter, or if no report comes within half a second, the fan's controls
+  are read back.
+
+If the fan doesn't confirm, you see "The fan didn't confirm the command." and its controls
+are still read back, in case it acted anyway.
+
+**Connect when needed.** Home Assistant connects for each command and each read, and closes
+the link as soon as it's done, so a proxy's connection slots are free again quickly. Quick
+changes in a row, such as dragging the speed slider, share one link. A change made with the
+remote shows within about a minute.
+
+**Stay connected.** The link stays open and is reopened when the fan is heard after it
+drops. Through a proxy every change, the remote's included, shows at once. With an adapter
+changes made with the remote show within about a minute.
 
 ## Known limitations
 

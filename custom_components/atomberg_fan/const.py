@@ -11,6 +11,10 @@ CONF_PERSISTENT = "persistent"
 STALE_AFTER = 60.0
 # How often to check whether a read is due (seconds).
 CHECK_INTERVAL = 10
+# After background reads fail in a row, wait this long before the next one
+# (seconds): the first failure, the second, then every later one. Any
+# successful exchange with the fan resets it.
+FAILED_READ_BACKOFF = (120.0, 180.0, 300.0)
 # A failed connection attempt counts towards the "can't connect" warning only
 # if the fan advertised within this many seconds: Home Assistant takes minutes
 # to notice a fan that went quiet, and that isn't the proxy's fault.
