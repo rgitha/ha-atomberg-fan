@@ -17,6 +17,8 @@ from custom_components.atomberg_fan.const import DOMAIN
 ADDRESS = "34:CD:B0:C8:CD:26"
 NAME = "Atomberg_R1_34cdb0c8cd24"
 TIMER_VALUE_TO_HOURS = {0: 0, 1: 1, 2: 2, 3: 3, 4: 6}
+EXTRAS = {"rev_mode", "buzzer_status", "breeze_mode", "rpm_value", "motor_lock",
+          "custom_timer", "sweep", "mop"}
 
 
 @pytest.fixture(autouse=True)
@@ -53,6 +55,8 @@ class FakeClient:
         self.writes: list[dict] = []
         self.flags = 0x04  # off, speed 4
         self.timer = 0
+        self.brightness = 0  # light brightness, percent (byte 1, with warm 0x80)
+        self.warm = False  # cool is flags 0x08
         self.notify = None
         self.fail_connect = False
         self.on_disconnect = None
@@ -75,7 +79,7 @@ class FakeClient:
             self.on_disconnect(self)
 
     def state_bytes(self) -> bytearray:
-        return bytearray([self.flags, 0, self.timer, 0])
+        return bytearray([self.flags, self.brightness | (0x80 if self.warm else 0), self.timer, 0])
 
     async def write_gatt_char(self, _uuid, data, response=True) -> None:
         cmd = json.loads(bytes(data))
@@ -86,6 +90,14 @@ class FakeClient:
             self.flags = (self.flags & ~0x47) | value | 0x10 | (0x40 if value == 6 else 0)
         elif key == "timer":
             self.timer = TIMER_VALUE_TO_HOURS[value]
+        elif key == "brightness":
+            self.brightness = value
+        elif key == "light_mode":
+            cool = value in ("cool", "daylight")
+            self.flags = (self.flags | 0x08) if cool else (self.flags & ~0x08)
+            self.warm = value in ("warm", "daylight")
+        elif key in EXTRAS:
+            pass  # not in the state the fan reports
         else:
             bit = {"power": 0x10, "led": 0x20, "sleep": 0x80}[key]
             self.flags = (self.flags | bit) if value else (self.flags & ~bit)
@@ -134,12 +146,12 @@ def service_info(address: str = ADDRESS, name: str = NAME, rssi: int = -60):
     )
 
 
-def make_entry(hass, options=None) -> MockConfigEntry:
+def make_entry(hass, options=None, series: str = "R1") -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Bedroom",
         unique_id=ADDRESS.lower(),  # format_mac
-        data={"address": ADDRESS, "series": "R1", "device_id": "34cdb0c8cd24"},
+        data={"address": ADDRESS, "series": series, "device_id": "34cdb0c8cd24"},
         options=options or {},
     )
     entry.add_to_hass(hass)

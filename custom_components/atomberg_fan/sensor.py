@@ -1,5 +1,6 @@
-"""Diagnostic sensors: signal strength, when the fan last reported, and
-the extra fields of its state string (best-guess names, not yet confirmed)."""
+"""Diagnostic sensors: the route in use, signal strength, when the
+fan last reported, and the extra fields of its state string (best-guess
+names, not yet confirmed)."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -27,6 +28,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import AtombergFanConfigEntry
 from .aioatombergfan import FanDetails
+from .const import ROUTE_NONE, ROUTES
 from .coordinator import AtombergFanCoordinator
 from .entity import AtombergFanEntity
 
@@ -95,11 +97,30 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     async_add_entities(
         [
+            AtombergRouteInUse(coordinator),
             AtombergSignal(coordinator),
             AtombergUpdatedLast(coordinator),
             *(AtombergDetail(coordinator, description) for description in DETAILS),
         ]
     )
+
+
+class AtombergRouteInUse(AtombergFanEntity, SensorEntity):
+    """The route in use: the last command's, or the first available one."""
+
+    _key = "route_in_use"
+    _attr_translation_key = "route"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = [*ROUTES, ROUTE_NONE]
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.route_in_use
 
 
 class AtombergSignal(AtombergFanEntity, SensorEntity):

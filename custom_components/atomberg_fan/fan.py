@@ -1,10 +1,15 @@
-"""The fan: power, speeds 1-5 and Boost."""
+"""The fan: power, speeds 1-5 and Boost, and on some series direction."""
 from __future__ import annotations
 
 import math
 from typing import Any
 
-from homeassistant.components.fan import FanEntity, FanEntityFeature
+from homeassistant.components.fan import (
+    DIRECTION_FORWARD,
+    DIRECTION_REVERSE,
+    FanEntity,
+    FanEntityFeature,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util.percentage import (
@@ -13,6 +18,7 @@ from homeassistant.util.percentage import (
 )
 
 from . import AtombergFanConfigEntry
+from .aioatombergfan import ir
 from .entity import AtombergFanEntity
 
 PARALLEL_UPDATES = 1
@@ -34,6 +40,7 @@ class AtombergFan(AtombergFanEntity, FanEntity):
     """Power, speed 1-5 and the Boost preset (the fan's speed 6)."""
 
     _key = "fan"
+    _infrared = True
     _attr_name = None
     _attr_translation_key = "fan"
     _attr_speed_count = SPEED_RANGE[1]
@@ -44,6 +51,22 @@ class AtombergFan(AtombergFanEntity, FanEntity):
         | FanEntityFeature.TURN_ON
         | FanEntityFeature.TURN_OFF
     )
+
+    def __init__(self, coordinator: Any) -> None:
+        super().__init__(coordinator)
+        if self._model.motion_extras:
+            self._attr_supported_features |= FanEntityFeature.DIRECTION
+
+    @property
+    def current_direction(self) -> str | None:
+        """The direction last sent (the fan doesn't report it)."""
+        reverse = self.extras.get("reverse")
+        if reverse is None:
+            return None
+        return DIRECTION_REVERSE if reverse else DIRECTION_FORWARD
+
+    async def async_set_direction(self, direction: str) -> None:
+        await self._send(self.coordinator.fan.set_reverse(direction == DIRECTION_REVERSE))
 
     @property
     def is_on(self) -> bool | None:
@@ -72,10 +95,18 @@ class AtombergFan(AtombergFanEntity, FanEntity):
             await self.async_turn_off()
             return
         speed = math.ceil(percentage_to_ranged_value(SPEED_RANGE, percentage))
-        await self._send(self.coordinator.fan.set_speed(speed))
+        await self._set_speed(speed)
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
-        await self._send(self.coordinator.fan.set_speed(BOOST_SPEED))
+        await self._set_speed(BOOST_SPEED)
+
+    async def _set_speed(self, speed: int) -> None:
+        fan = self.coordinator.fan
+        await self._route(lambda: fan.set_speed(speed), lambda _st: ir.speed(speed))
+
+    async def _set_power(self, on: bool) -> None:
+        fan = self.coordinator.fan
+        await self._route(lambda: fan.set_power(on), lambda st: ir.power(on, st))
 
     async def async_turn_on(
         self,
@@ -88,7 +119,7 @@ class AtombergFan(AtombergFanEntity, FanEntity):
         elif percentage is not None:
             await self.async_set_percentage(percentage)
         else:
-            await self._send(self.coordinator.fan.set_power(True))
+            await self._set_power(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._send(self.coordinator.fan.set_power(False))
+        await self._set_power(False)

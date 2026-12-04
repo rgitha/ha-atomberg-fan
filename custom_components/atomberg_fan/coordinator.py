@@ -20,6 +20,15 @@ Background reads run one at a time across all fans (``_BACKGROUND_READS``),
 so fans that fall due together (they all start with Home Assistant) don't
 all connect at once through one proxy. Commands, Update status and Identify
 never wait for it.
+
+The Route setting is Automatic or one fixed route. Automatic sends a
+command by the best route set up (Bluetooth, then infrared), and by the next
+only if one failed before anything was sent: a command that may have acted is
+never sent again another way (a toggle would undo it). Bluetooth is skipped
+when the fan isn't heard and another route remains. A fixed route is the only
+one used, for commands and status: fixed to infrared, the fan isn't connected
+or read over Bluetooth; fixed to Bluetooth, the infrared emitter and receiver
+aren't used.
 """
 from __future__ import annotations
 
@@ -28,9 +37,11 @@ import logging
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
+from collections.abc import Awaitable, Callable
+
 from bluetooth_data_tools import monotonic_time_coarse
 
-from .aioatombergfan import AtombergFan, FanState
+from .aioatombergfan import AtombergFan, DeviceBusy, FanState, NotConnected
 
 from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth.active_update_coordinator import (
@@ -41,7 +52,20 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
-from .const import CHECK_INTERVAL, DOMAIN, FAILED_READ_BACKOFF, STALE_AFTER
+from .const import (
+    CHECK_INTERVAL,
+    CONF_IR_EMITTER,
+    CONF_IR_RECEIVER,
+    CONF_ROUTE,
+    DOMAIN,
+    FAILED_READ_BACKOFF,
+    ROUTE_BLUETOOTH,
+    ROUTE_INFRARED,
+    ROUTE_NONE,
+    ROUTES,
+    STALE_AFTER,
+)
+from .ir_route import IrRoute, IrUnavailable
 
 if TYPE_CHECKING:
     from . import AtombergFanConfigEntry
@@ -74,6 +98,9 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._unsubs: list[CALLBACK_TYPE] = []
         self._stopped = False
         self._failed_reads = 0  # background reads failed in a row
+        self.ir = IrRoute(hass, fan, self.async_update_listeners)
+        self._last_route: str | None = None  # the route of the last command sent
+        self._fixed_route: str | None = None  # as last applied
 
     @property
     def state(self) -> FanState | None:
@@ -91,8 +118,95 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             async_track_time_interval(
                 self.hass, self._async_check, timedelta(seconds=CHECK_INTERVAL)
             ),
+            self.ir.async_stop,
         ]
+        self.async_ir_settings_changed()
         return self.async_stop_reads
+
+    @callback
+    def async_ir_settings_changed(self) -> None:
+        """The Route setting, or the emitter or receiver chosen, changed (or
+        was renamed)."""
+        options = self.config_entry.options
+        if self.fixed_route == ROUTE_BLUETOOTH:
+            self.ir.async_set(None, None)  # not used
+        else:
+            self.ir.async_set(options.get(CONF_IR_EMITTER), options.get(CONF_IR_RECEIVER))
+        self._last_route = None
+        previous, self._fixed_route = self._fixed_route, self.fixed_route
+        if self._fixed_route == ROUTE_INFRARED and previous != ROUTE_INFRARED:
+            self.config_entry.async_create_background_task(
+                self.hass, self.fan.async_disconnect(), "atomberg_fan disconnect"
+            )
+        elif previous == ROUTE_INFRARED and self._fixed_route != ROUTE_INFRARED:
+            self._async_check()  # Bluetooth again: read (and with Stay connected, connect)
+        self.async_update_listeners()
+
+    @property
+    def fixed_route(self) -> str | None:
+        """The only route to use, or None for Automatic."""
+        route = self.config_entry.options.get(CONF_ROUTE)
+        return route if route in ROUTES else None
+
+    @property
+    def bluetooth_used(self) -> bool:
+        return self.fixed_route != ROUTE_INFRARED
+
+    def _routes(self, infrared: bool = True) -> list[str]:
+        """The routes for a command, in order."""
+        if (fixed := self.fixed_route) is not None:
+            return [] if fixed == ROUTE_INFRARED and not infrared else [fixed]
+        routes = [ROUTE_BLUETOOTH]
+        if infrared and self.ir.emitter is not None:
+            routes.append(ROUTE_INFRARED)
+        return routes
+
+    def _usable(self, route: str) -> bool:
+        return self.ir.available if route == ROUTE_INFRARED else self._available
+
+    @property
+    def route_in_use(self) -> str:
+        """The route of the last command, while it's available; else the
+        first available one (the Route sensor)."""
+        usable = [r for r in self._routes() if self._usable(r)]
+        if self._last_route in usable:
+            return self._last_route  # type: ignore[return-value]
+        return usable[0] if usable else ROUTE_NONE
+
+    async def async_command(
+        self,
+        bluetooth: Callable[[], Awaitable[object]],
+        infrared: Callable[[FanState | None], list[str]] | None = None,
+    ) -> None:
+        """Send a command by the first route that can take it (see the
+        module docstring). ``infrared`` gives the buttons to press; None if
+        the command has no infrared code."""
+        routes = self._routes(infrared is not None)
+        if not routes:
+            raise IrUnavailable("the command has no infrared code")
+        error: Exception | None = None
+        for index, route in enumerate(routes):
+            last = index == len(routes) - 1
+            try:
+                if route == ROUTE_INFRARED:
+                    assert infrared is not None
+                    await self.ir.async_press(infrared(self.fan.state))
+                else:
+                    if not self._available and not last:
+                        raise NotConnected(f"{self.address} isn't heard")
+                    await bluetooth()
+                _LOGGER.debug("%s: command sent by %s", self.address, route)
+                if route != self._last_route:
+                    self._last_route = route
+                    self.async_update_listeners()
+                return
+            except (IrUnavailable, NotConnected, DeviceBusy) as err:
+                error = err  # nothing was sent: try the next route
+                if not last:
+                    _LOGGER.debug("%s: %s didn't send (%s); trying the next route",
+                                  self.address, route, err)
+        assert error is not None
+        raise error
 
     @callback
     def async_stop_reads(self) -> None:
@@ -123,7 +237,7 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
     def _on_exchange(self, ok: bool) -> None:
         if ok:
             self._failed_reads = 0  # reachable again: no back-off
-        self.async_update_listeners()  # Connection status
+        self.async_update_listeners()
 
     @callback
     def _on_link(self, up: bool) -> None:
@@ -133,6 +247,8 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
 
     def _is_due(self) -> bool:
         if self._stopped or self.hass.state is not CoreState.running:
+            return False
+        if not self.bluetooth_used:  # fixed to infrared
             return False
         if not self._available:  # not heard: out of range
             return False

@@ -1,4 +1,5 @@
 {
   "name": "Atomberg Fan",
-  "render_readme": true
+  "render_readme": true,
+  "homeassistant": "2026.4.0"
 }

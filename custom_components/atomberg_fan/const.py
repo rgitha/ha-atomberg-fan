@@ -1,11 +1,28 @@
 """Constants for the Atomberg Fan integration."""
 from __future__ import annotations
 
+from .aioatombergfan import model
+
 DOMAIN = "atomberg_fan"
 
 CONF_SERIES = "series"
 CONF_DEVICE_ID = "device_id"
 CONF_PERSISTENT = "persistent"
+# Infrared, set from the device's configuration entities.
+CONF_IR_EMITTER = "ir_emitter"  # entity registry id, or absent
+CONF_IR_RECEIVER = "ir_receiver"  # entity registry id, or absent
+CONF_ROUTE = "route"  # automatic, or a fixed route
+ROUTE_AUTOMATIC = "automatic"
+# Routes, best first: automatic uses the first available one.
+ROUTE_BLUETOOTH = "bluetooth"
+ROUTE_INFRARED = "infrared"
+ROUTES = (ROUTE_BLUETOOTH, ROUTE_INFRARED)
+ROUTE_NONE = "none"  # the Route sensor: no route available
+# Between infrared presses that make one change (seconds).
+IR_PRESS_GAP = 0.4
+# A press the receiver hears within this long of sending the same one is
+# taken as our own (seconds).
+IR_ECHO_WINDOW = 1.0
 
 # Read the fan when the last read is older than this (seconds).
 STALE_AFTER = 60.0
@@ -20,12 +37,8 @@ FAILED_READ_BACKOFF = (120.0, 180.0, 300.0)
 # to notice a fan that went quiet, and that isn't the proxy's fault.
 HEARD_RECENTLY = 30
 
-# Series code -> model name.
-MODELS = {"R1": "Renesa"}
 
 
 def model_name(series: str | None) -> str:
     """The model's name, or its series code when unknown."""
-    if not series:
-        return "Fan"
-    return MODELS.get(series, series)
+    return model(series).name

@@ -15,16 +15,51 @@
     "switch": {
       "sleep": {
         "default": "mdi:sleep"
+      },
+      "motor_lock": {
+        "default": "mdi:lock-open-variant-outline",
+        "state": {
+          "on": "mdi:lock"
+        }
+      },
+      "buzzer": {
+        "default": "mdi:volume-off",
+        "state": {
+          "on": "mdi:volume-high"
+        }
       }
     },
     "select": {
       "timer": {
         "default": "mdi:timer-outline"
+      },
+      "breeze_mode": {
+        "default": "mdi:weather-windy"
+      },
+      "ir_emitter": {
+        "default": "mdi:remote"
+      },
+      "ir_receiver": {
+        "default": "mdi:remote-tv"
+      },
+      "route": {
+        "default": "mdi:routes",
+        "state": {
+          "automatic": "mdi:routes",
+          "bluetooth": "mdi:bluetooth",
+          "infrared": "mdi:remote"
+        }
       }
     },
     "button": {
       "update_status": {
         "default": "mdi:refresh"
+      },
+      "sweep": {
+        "default": "mdi:broom"
+      },
+      "mop": {
+        "default": "mdi:water"
       }
     },
     "sensor": {
@@ -39,6 +74,14 @@
       },
       "updated_last": {
         "default": "mdi:clock-outline"
+      },
+      "route": {
+        "default": "mdi:routes",
+        "state": {
+          "bluetooth": "mdi:bluetooth",
+          "infrared": "mdi:remote",
+          "none": "mdi:lan-disconnect"
+        }
       }
     },
     "binary_sensor": {
@@ -53,12 +96,14 @@
         "state": {
           "on": "mdi:bluetooth-connect"
         }
+      }
+    },
+    "number": {
+      "speed_trim": {
+        "default": "mdi:speedometer"
       },
-      "connection_status": {
-        "default": "mdi:lan-disconnect",
-        "state": {
-          "on": "mdi:lan-connect"
-        }
+      "custom_timer": {
+        "default": "mdi:timer-cog-outline"
       }
     }
   }

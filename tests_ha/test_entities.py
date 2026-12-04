@@ -13,8 +13,8 @@ from custom_components.atomberg_fan.diagnostics import async_get_config_entry_di
 from .conftest import make_entry, service_info
 
 
-async def setup(hass, bluetooth, options=None):
-    entry = make_entry(hass, options)
+async def setup(hass, bluetooth, options=None, series="R1"):
+    entry = make_entry(hass, options, series)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     return entry
@@ -346,7 +346,7 @@ async def test_diagnostics(hass, bluetooth, client, adverts):
     await settle(hass)
     report = await async_get_config_entry_diagnostics(hass, entry)
     assert report["entry"]["data"]["address"] == "**REDACTED**"
-    assert report["state"]["speed"] == 4 and report["state_raw0"] == "0x04"
+    assert report["state"]["speed"] == 4 and report["state_bytes"] == "04000000" and report["series"] == "R1"
     assert report["advertisement"]["rssi"] == -60
 
 
@@ -463,28 +463,13 @@ async def test_a_failed_read_closes_the_link(hass, bluetooth, client, adverts):
     assert client.connects == after_failure + 1  # a fresh link
 
 
-async def test_connection_status_follows_exchanges(hass, bluetooth, client, adverts):
+async def test_route_sensor_without_infrared(hass, bluetooth, client, adverts):
     await setup(hass, bluetooth)
-    entity = er.async_get(hass).async_get("binary_sensor.bedroom_connection_status")
+    sensor = "sensor.bedroom_route"
+    entity = er.async_get(hass).async_get(sensor)
     assert entity.disabled_by is None and entity.entity_category == "diagnostic"
-    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "unknown"
-
-    await heard(hass, adverts)
-    await settle(hass)
-    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "on"  # OK
-
-    client.fail_connect = True
-    with pytest.raises(HomeAssistantError):
-        await hass.services.async_call("light", "turn_on", {"entity_id": "light.bedroom_led"}, blocking=True)
-    await hass.async_block_till_done()
-    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "off"  # Unreachable
-
-    client.fail_connect = False
-    await hass.services.async_call(
-        "button", "press", {"entity_id": "button.bedroom_update_status"}, blocking=True
-    )
-    await hass.async_block_till_done()
-    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "on"
+    assert hass.states.get(sensor).state == "bluetooth"  # in range (present at start)
+    assert hass.states.get("select.bedroom_route").state == "automatic"
 
 
 async def test_unconfirmed_command_shows_its_own_error(hass, bluetooth, client, adverts):
@@ -555,3 +540,95 @@ async def test_a_full_read_changes_updated_last(hass, bluetooth, client, adverts
         "button", "press", {"entity_id": "button.bedroom_update_status"}, blocking=True
     )
     assert coordinator.last_update is not None and coordinator.last_update is not before
+
+
+def entity_ids(hass):
+    return set(hass.states.async_entity_ids())
+
+
+EXTRA_IDS = {
+    "select.bedroom_breeze_mode", "number.bedroom_speed_trim", "number.bedroom_custom_timer",
+    "switch.bedroom_motor_lock", "button.bedroom_sweep", "button.bedroom_mop",
+}
+
+
+@pytest.mark.parametrize("series,modes,extras,buzzer,direction", [
+    ("R1", ["onoff"], False, False, False),
+    ("K1", ["onoff"], False, False, False),
+    ("X9", ["onoff"], False, False, False),  # unknown: basic controls
+    ("M1", ["brightness"], False, False, False),
+    ("I1", ["color_temp"], False, False, False),
+    ("R2", ["onoff"], True, False, True),
+    ("O1", ["color_temp"], True, True, True),
+])
+async def test_entities_follow_the_series(hass, bluetooth, client, adverts, series, modes, extras, buzzer, direction):
+    await setup(hass, bluetooth, series=series)
+    await heard(hass, adverts)
+    await settle(hass)
+    ids = entity_ids(hass)
+    assert hass.states.get("light.bedroom_led").attributes["supported_color_modes"] == modes
+    assert (EXTRA_IDS <= ids) if extras else not (EXTRA_IDS & ids)
+    assert ("switch.bedroom_buzzer" in ids) is buzzer
+    features = hass.states.get("fan.bedroom").attributes["supported_features"]
+    assert bool(features & 4) is direction  # FanEntityFeature.DIRECTION
+
+
+async def test_light_brightness_and_colour(hass, bluetooth, client, adverts):
+    await setup(hass, bluetooth, series="I1")
+    await heard(hass, adverts)
+    await settle(hass)
+    await hass.services.async_call(
+        "light", "turn_on",
+        {"entity_id": "light.bedroom_led", "brightness": 128, "color_temp_kelvin": 4500},
+        blocking=True,
+    )
+    await settle(hass)
+    assert client.writes[-3:] == [{"led": True}, {"brightness": 50}, {"light_mode": "daylight"}]
+    light = hass.states.get("light.bedroom_led")
+    assert light.state == "on" and light.attributes["brightness"] == 128
+    assert light.attributes["color_temp_kelvin"] == 4000
+
+
+@pytest.mark.parametrize("kelvin,mode", [
+    (3000, "warm"), (3499, "warm"), (3500, "daylight"), (5250, "daylight"), (5251, "cool"), (6500, "cool"),
+])
+def test_slider_snaps(kelvin, mode):
+    from custom_components.atomberg_fan.light import snap_kelvin
+
+    assert snap_kelvin(kelvin) == mode
+
+
+def test_brightness_mapping():
+    from custom_components.atomberg_fan.light import to_percent
+
+    assert (to_percent(1), to_percent(128), to_percent(255)) == (10, 50, 100)
+
+
+async def test_extras_show_what_was_sent(hass, bluetooth, client, adverts):
+    await setup(hass, bluetooth, series="O1")
+    await heard(hass, adverts)
+    await settle(hass)
+    assert hass.states.get("select.bedroom_breeze_mode").state == "unknown"
+    calls = [
+        ("fan", "set_direction", {"entity_id": "fan.bedroom", "direction": "reverse"}),
+        ("select", "select_option", {"entity_id": "select.bedroom_breeze_mode", "option": "breeze_2"}),
+        ("number", "set_value", {"entity_id": "number.bedroom_speed_trim", "value": 60}),
+        ("number", "set_value", {"entity_id": "number.bedroom_custom_timer", "value": 90}),
+        ("switch", "turn_on", {"entity_id": "switch.bedroom_motor_lock"}),
+        ("switch", "turn_on", {"entity_id": "switch.bedroom_buzzer"}),
+        ("button", "press", {"entity_id": "button.bedroom_sweep"}),
+        ("button", "press", {"entity_id": "button.bedroom_mop"}),
+    ]
+    for domain, service, data in calls:
+        await hass.services.async_call(domain, service, data, blocking=True)
+        await settle(hass)
+    assert client.writes[-8:] == [
+        {"rev_mode": True}, {"breeze_mode": 2}, {"rpm_value": 60}, {"custom_timer": 90},
+        {"motor_lock": True}, {"buzzer_status": True}, {"sweep": True}, {"mop": True},
+    ]
+    assert hass.states.get("fan.bedroom").attributes["direction"] == "reverse"
+    assert hass.states.get("select.bedroom_breeze_mode").state == "breeze_2"
+    assert hass.states.get("number.bedroom_speed_trim").state == "60.0"
+    assert hass.states.get("number.bedroom_custom_timer").state == "90.0"
+    assert hass.states.get("switch.bedroom_motor_lock").state == "on"
+    assert hass.states.get("switch.bedroom_buzzer").state == "on"

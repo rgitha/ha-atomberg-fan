@@ -14,7 +14,7 @@ from custom_components.atomberg_fan.const import DOMAIN
 from .conftest import ADDRESS, make_entry, service_info
 
 CF = "custom_components.atomberg_fan.config_flow"
-LABEL = f"Renesa ({ADDRESS})"
+LABEL = f"Renesa / Renesa+ / Studio+ ({ADDRESS})"
 OTHER_FAN = service_info(address="34:CD:B0:00:00:02", name="Atomberg_R1_34cdb0000000")
 STRINGS = json.loads(
     (Path(__file__).parents[1] / "custom_components/atomberg_fan/strings.json").read_text()
@@ -103,7 +103,7 @@ async def test_discovered_fan_is_added_as_chosen(hass, client, action, persisten
     with no_setup():
         result = await submit(hass, result, {"action": action})
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["title"] == "Renesa"
+    assert result["title"] == "Renesa / Renesa+ / Studio+"
     assert result["data"] == {"address": ADDRESS, "series": "R1", "device_id": "34cdb0c8cd24"}
     assert result["options"] == {"persistent": persistent}
     assert result["result"].unique_id == ADDRESS.lower()

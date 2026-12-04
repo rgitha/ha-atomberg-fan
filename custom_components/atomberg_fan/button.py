@@ -1,4 +1,5 @@
-"""Buttons: Identify (blink the speed LEDs) and Update status (read the fan now)."""
+"""Buttons: Identify (blink the speed LEDs), Update status (read the fan now),
+and on some series Sweep and Mop."""
 from __future__ import annotations
 
 from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
@@ -7,6 +8,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import AtombergFanConfigEntry
+from .aioatombergfan import model
+from .const import CONF_SERIES
 from .entity import AtombergFanEntity
 
 PARALLEL_UPDATES = 1
@@ -18,7 +21,10 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
-    async_add_entities([AtombergIdentify(coordinator), AtombergUpdateStatus(coordinator)])
+    entities: list[ButtonEntity] = [AtombergIdentify(coordinator), AtombergUpdateStatus(coordinator)]
+    if model(entry.data.get(CONF_SERIES)).motion_extras:
+        entities += [AtombergSweep(coordinator), AtombergMop(coordinator)]
+    async_add_entities(entities)
 
 
 class AtombergIdentify(AtombergFanEntity, ButtonEntity):
@@ -42,3 +48,23 @@ class AtombergUpdateStatus(AtombergFanEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         await self._send(self.coordinator.fan.async_refresh(user=True))
+
+
+class AtombergSweep(AtombergFanEntity, ButtonEntity):
+    """Start the sweep routine."""
+
+    _key = "sweep"
+    _attr_translation_key = "sweep"
+
+    async def async_press(self) -> None:
+        await self._send(self.coordinator.fan.start_sweep())
+
+
+class AtombergMop(AtombergFanEntity, ButtonEntity):
+    """Start the mop routine."""
+
+    _key = "mop"
+    _attr_translation_key = "mop"
+
+    async def async_press(self) -> None:
+        await self._send(self.coordinator.fan.start_mop())

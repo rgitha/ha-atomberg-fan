@@ -19,6 +19,7 @@ PLATFORMS: list[Platform] = [
     Platform.BUTTON,
     Platform.FAN,
     Platform.LIGHT,
+    Platform.NUMBER,
     Platform.SELECT,
     Platform.SENSOR,
     Platform.SWITCH,
@@ -78,6 +79,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     bluetooth.async_rediscover_address(hass, entry.data[CONF_ADDRESS])
 
 
-async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Options changed (always-connected link): reload."""
-    await hass.config_entries.async_reload(entry.entry_id)
+async def _async_update_listener(hass: HomeAssistant, entry: AtombergFanConfigEntry) -> None:
+    """Options changed: reload only for Stay connected. The infrared settings
+    apply at once (their entities do it)."""
+    if entry.options.get(CONF_PERSISTENT, False) != entry.runtime_data.fan.persistent:
+        await hass.config_entries.async_reload(entry.entry_id)
