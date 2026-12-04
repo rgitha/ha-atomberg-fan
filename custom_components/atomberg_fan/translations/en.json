@@ -71,6 +71,12 @@
     "switch": {
       "sleep": {
         "name": "Sleep mode"
+      },
+      "motor_lock": {
+        "name": "Motor lock"
+      },
+      "buzzer": {
+        "name": "Buzzer"
       }
     },
     "select": {
@@ -82,6 +88,35 @@
           "2h": "2 hours",
           "3h": "3 hours",
           "6h": "6 hours"
+        }
+      },
+      "breeze_mode": {
+        "name": "Breeze mode",
+        "state": {
+          "off": "Off",
+          "breeze_1": "Breeze 1",
+          "breeze_2": "Breeze 2",
+          "breeze_3": "Breeze 3"
+        }
+      },
+      "ir_emitter": {
+        "name": "Infrared emitter",
+        "state": {
+          "none": "None"
+        }
+      },
+      "ir_receiver": {
+        "name": "Infrared receiver",
+        "state": {
+          "none": "None"
+        }
+      },
+      "route": {
+        "name": "Route",
+        "state": {
+          "automatic": "Automatic",
+          "bluetooth": "Bluetooth",
+          "infrared": "Infrared"
         }
       }
     },
@@ -100,11 +135,25 @@
       },
       "restarts": {
         "name": "Restarts"
+      },
+      "route": {
+        "name": "Route",
+        "state": {
+          "bluetooth": "Bluetooth",
+          "infrared": "Infrared",
+          "none": "None"
+        }
       }
     },
     "button": {
       "update_status": {
         "name": "Update status"
+      },
+      "sweep": {
+        "name": "Sweep"
+      },
+      "mop": {
+        "name": "Mop"
       }
     },
     "binary_sensor": {
@@ -117,13 +166,14 @@
           "on": "Active",
           "off": "Idle"
         }
+      }
+    },
+    "number": {
+      "speed_trim": {
+        "name": "Speed trim"
       },
-      "connection_status": {
-        "name": "Connection status",
-        "state": {
-          "on": "OK",
-          "off": "Unreachable"
-        }
+      "custom_timer": {
+        "name": "Custom timer"
       }
     }
   },
@@ -139,6 +189,9 @@
     },
     "command_not_confirmed": {
       "message": "The fan didn't confirm the command."
+    },
+    "no_infrared_emitter": {
+      "message": "Choose an infrared emitter first."
     }
   },
   "selector": {

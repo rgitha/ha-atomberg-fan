@@ -37,7 +37,6 @@ from homeassistant.helpers.selector import (
 )
 
 from .aioatombergfan import AtombergError, AtombergFan, parse_advert_name
-from .aioatombergfan.const import NAME_PREFIX
 from .const import CONF_DEVICE_ID, CONF_PERSISTENT, CONF_SERIES, DOMAIN, model_name
 
 _LOGGER = logging.getLogger(__name__)
@@ -157,7 +156,7 @@ class AtombergFanConfigFlow(ConfigFlow, domain=DOMAIN):
         fans = []
         ignored_heard = False
         for info in async_discovered_service_info(self.hass, connectable=True):
-            if not (info.name or "").startswith(NAME_PREFIX):
+            if parse_advert_name(info.name) is None:
                 continue
             unique_id = format_mac(info.address)
             if unique_id in ignored:

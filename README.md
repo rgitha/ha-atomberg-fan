@@ -6,18 +6,48 @@ Assistant host or an ESPHome Bluetooth proxy.
 
 ## Supported fans
 
-- **Renesa (R1)**: tested.
-- Other fans that advertise as `Atomberg_<series>_<id>` may work but aren't tested. Their
-  diagnostics download helps add them.
+The Renesa (R1) is tested. The others follow the official developer documentation.
+
+| Series | Model | LED | Brightness | Colour | Extras |
+|---|---|---|---|---|---|
+| R1 | Renesa / Renesa+ / Studio+ | ✓ | | | |
+| I2 | Aris | ✓ | | | |
+| K1 | Erica | ✓ | | | |
+| R2, R3, R4, R6 | Renesa / Renesa+ / Studio+ | ✓ | | | ✓ |
+| R5 | Renesa Fusion | ✓ | | | ✓ |
+| I3, I4 | Aris Gladius | ✓ | | | ✓ |
+| M1, M2 | Aris Contour | ✓ | ✓ | | |
+| M3 | Aris Contour | ✓ | ✓ | | ✓ |
+| S1, S2 | Renesa Elite / Studio Nexus | ✓ | ✓ | | |
+| S3 | Renesa Elite / Studio Nexus | ✓ | ✓ | | ✓ |
+| I1, I5 | Aris Starlight | ✓ | ✓ | ✓ | |
+| O1 | Emperion Magna | ✓ | ✓ | ✓ | ✓ and Buzzer |
+
+A fan with another series gets the basic controls. Its diagnostics download helps add it.
 
 ## What you get
 
 | Entity | Does |
 |---|---|
 | Fan | On and off, speeds 1 to 5, and the **Boost** preset |
-| LED | The fan's speed LEDs on or off |
+| LED | The fan's LEDs on or off; brightness and colour (warm, daylight, cool) on models that have them |
 | Sleep mode | Sleep mode on or off |
 | Timer | Off after 1, 2, 3 or 6 hours |
+
+Extras, on models that have them:
+
+| Entity | Does |
+|---|---|
+| Fan direction | Forward or reverse |
+| Breeze mode | **Off**, **Breeze 1**, **Breeze 2** or **Breeze 3** |
+| Speed trim | Fine-tunes the speed, 0 to 100% |
+| Motor lock | Locks the motor for cleaning |
+| Custom timer | Off after this many minutes |
+| Sweep, Mop | Start the sweep or mop routine |
+| Buzzer | The fan's beeps on or off |
+
+The fan doesn't report its extras, so they show what was last set from Home Assistant:
+unknown after a restart, and not updated when changed with the remote.
 
 Diagnostic:
 
@@ -25,11 +55,44 @@ Diagnostic:
 |---|---|
 | Identify | Blinks the speed LEDs, to find which fan this is |
 | Update status | Reads the fan now |
-| Connection status | **OK** while the fan is heard and the last exchange with it succeeded; **Unreachable** after any failure, until the next success |
+| Route | The route in use: **Bluetooth** or **Infrared**, the one the last command went by; **None** when no route is available |
 | Updated last | When the fan's full state, extra details included, was last read |
 | Signal strength | Signal strength of the fan's Bluetooth |
 | Connection link | Whether the Bluetooth link is open (**Active** or **Idle**). Disabled by default |
 | Motor speed, Voltage, Current, Board temperature, Runtime, Restarts, Wi-Fi configured | Extra details the fan reports. Their meanings are best guesses, not yet confirmed |
+
+## Infrared
+
+A fan can also be controlled through an infrared emitter that Home Assistant has, such as
+an ESPHome or Broadlink IR blaster. Choose it on the fan's device page, under
+**Configuration**:
+
+- **Infrared emitter**: the emitter to send the remote's codes with.
+- **Infrared receiver** (optional): lets presses on the fan's own remote update the controls.
+- **Route**: **Automatic** (the default), **Bluetooth** or **Infrared**.
+
+The emitter and receiver lists are greyed out until Home Assistant has one to choose.
+**Infrared** can be chosen as the route once an emitter is set.
+
+**Automatic** uses the best route available: Bluetooth, then infrared. A command goes by
+infrared only if Bluetooth couldn't send it at all, for example the fan isn't in Bluetooth
+range. A command the fan may have acted on is never sent again the other way.
+
+**Bluetooth** or **Infrared** uses only that route, for testing or if the other misbehaves.
+With **Infrared**, the fan isn't connected or read over Bluetooth: its state comes only
+from the infrared receiver, and controls that need Bluetooth are unavailable. With
+**Bluetooth**, the emitter and receiver aren't used.
+
+By infrared you get on and off, speeds 1 to 5, **Boost**, the LED on or off, **Sleep mode**
+and the **Timer**. Everything else goes by Bluetooth. The remote's power, LED and sleep
+buttons toggle, so they're pressed only when the control isn't already as asked, or when
+its state isn't known yet. Infrared doesn't confirm a command, so the controls show it as
+sent. Unless the route is **Infrared**, the fan is still read over Bluetooth about once a
+minute.
+
+With an emitter set, the fan's controls stay usable while it's out of Bluetooth range.
+
+Needs Home Assistant 2026.4 or later.
 
 ## Installation
 
@@ -99,9 +162,8 @@ changes made with the remote show within about a minute.
 
 ## Known limitations
 
-- Bluetooth only. Wi-Fi control isn't possible without the vendor's cloud on the fans
-  tested so far.
-- No brightness or colour control on the Renesa: its LED is on or off.
+- No Wi-Fi control. It isn't possible without the vendor's cloud on the fans tested so far.
+- No light brightness or colour by infrared: their codes aren't known yet.
 - Due to a bug in the fan's firmware, phones and other devices that connect to it over
   Bluetooth can make it stop responding after a few connections, until it's power-cycled.
 - Use an ESPHome Bluetooth proxy. With a Bluetooth adapter on the Home Assistant host the fan
