@@ -179,7 +179,7 @@ def bluetooth(adverts):
         patch(f"{BT_COORD}.async_address_present", return_value=True),
         patch(
             f"{BT_COORD}.async_register_callback",
-            side_effect=lambda hass, cb, matcher, mode: adverts.append(cb) or (lambda: None),
+            side_effect=lambda hass, cb, matcher, mode, **_: adverts.append(cb) or (lambda: None),
         ),
         patch(f"{BT_COORD}.async_track_unavailable", return_value=lambda: None),
     ]
