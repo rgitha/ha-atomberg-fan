@@ -1,6 +1,6 @@
 """Diagnostic sensors: the route in use, signal strength, when the
-fan last reported, and the extra fields of its state string (best-guess
-names, not yet confirmed)."""
+fan last reported, the subscriptions switched on, and the extra fields of its
+state string (best-guess names, not yet confirmed)."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -100,6 +100,7 @@ async def async_setup_entry(
             AtombergRouteInUse(coordinator),
             AtombergSignal(coordinator),
             AtombergUpdatedLast(coordinator),
+            AtombergSubscriptions(coordinator),
             *(AtombergDetail(coordinator, description) for description in DETAILS),
         ]
     )
@@ -161,6 +162,24 @@ class AtombergUpdatedLast(AtombergFanEntity, SensorEntity):
         return self.coordinator.last_update
 
 
+class AtombergSubscriptions(AtombergFanEntity, SensorEntity):
+    """The subscriptions (CCCDs) switched on for the link, read at each full
+    read: None when all are off. For debugging the fan's lock-ups, which
+    follow subscriptions left on when a link ends."""
+
+    _key = "subscriptions"
+    _attr_translation_key = "subscriptions"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+
+    @property
+    def native_value(self) -> str | None:
+        on = self.coordinator.fan.subscriptions
+        if on is None:
+            return None
+        return ", ".join(on) if on else "None"
+
+
 class AtombergDetail(AtombergFanEntity, SensorEntity):
     """One extra field of the fan's state string."""
 
@@ -173,10 +192,6 @@ class AtombergDetail(AtombergFanEntity, SensorEntity):
         self._key = description.key
         self.entity_description = description
         super().__init__(coordinator)
-
-    @property
-    def available(self) -> bool:
-        return super().available and self.coordinator.fan.details is not None
 
     @property
     def native_value(self) -> float | int | None:

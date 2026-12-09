@@ -6,7 +6,8 @@ The fan is read about once a minute while it is in range: every
 ``STALE_AFTER``. Home Assistant passes on an advertisement only when its
 contents change, and the fan's never do (just its name), so a timer is
 needed; an advertisement that does come through (the fan heard again after a
-gap) also starts a read when one is due. After failed background reads in a
+gap) also starts a read when one is due. A fan heard again after it was gone
+is read straight away. After failed background reads in a
 row, the next waits ``FAILED_READ_BACKOFF`` (2, 3, then 5 minutes), so a fan
 that can't be reached doesn't keep a proxy busy; any successful exchange
 (a read, a command, Update status) resets it.
@@ -98,6 +99,7 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._unsubs: list[CALLBACK_TYPE] = []
         self._stopped = False
         self._failed_reads = 0  # background reads failed in a row
+        self._read_when_heard = False  # it was gone: read as soon as it's heard again
         self.ir = IrRoute(hass, fan, self.async_update_listeners)
         self._last_route: str | None = None  # the route of the last command sent
         self._fixed_route: str | None = None  # as last applied
@@ -163,6 +165,12 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
 
     def _usable(self, route: str) -> bool:
         return self.ir.available if route == ROUTE_INFRARED else self._available
+
+    @property
+    def reachable(self) -> bool:
+        """Connection status: False when the fan isn't heard or the last
+        exchange with it failed."""
+        return self._available and self.fan.exchange_ok is not False
 
     @property
     def route_in_use(self) -> str:
@@ -252,6 +260,8 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             return False
         if not self._available:  # not heard: out of range
             return False
+        if self._read_when_heard:
+            return True  # heard again after being gone: it may have changed meanwhile
         if self.fan.persistent and not self.fan.connected and not self._failed_reads:
             return True  # the link dropped, and the last background read didn't fail
         # Due a minute after the last successful full read (a background
@@ -302,6 +312,7 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self, service_info: bluetooth.BluetoothServiceInfoBleak
     ) -> None:
         _LOGGER.info("%s is no longer heard; its entities are unavailable", self.address)
+        self._read_when_heard = True
         super()._async_handle_unavailable(service_info)
 
     def _needs_poll(
@@ -316,6 +327,7 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         async with lock:
             if not self._is_due():
                 return  # read meanwhile (Update status), or stopped
+            self._read_when_heard = False  # one attempt; after that, the usual timing
             try:
                 await self.fan.async_refresh()
             except Exception:  # noqa: BLE001 - logged by the device code
