@@ -143,6 +143,9 @@
           "infrared": "Infrared",
           "none": "None"
         }
+      },
+      "subscriptions": {
+        "name": "Subscriptions"
       }
     },
     "button": {
@@ -165,6 +168,13 @@
         "state": {
           "on": "Active",
           "off": "Idle"
+        }
+      },
+      "connection_status": {
+        "name": "Connection status",
+        "state": {
+          "on": "OK",
+          "off": "Unreachable"
         }
       }
     },

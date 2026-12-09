@@ -37,9 +37,12 @@ async def test_not_in_range_retries_setup(hass):
     assert entry.state is ConfigEntryState.SETUP_RETRY
 
 
-async def test_entities_are_unavailable_until_read(hass, bluetooth, client, adverts):
+async def test_entities_show_unknown_until_read(hass, bluetooth, client, adverts):
+    """Heard but not read yet: available, values unknown, controls usable."""
     await setup(hass, bluetooth)
-    assert hass.states.get("fan.bedroom").state == "unavailable"
+    assert hass.states.get("fan.bedroom").state == "unknown"
+    assert hass.states.get("button.bedroom_update_status").state != "unavailable"
+    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "on"
 
     await heard(hass, adverts)
     await settle(hass)
@@ -51,6 +54,34 @@ async def test_entities_are_unavailable_until_read(hass, bluetooth, client, adve
     assert hass.states.get("select.bedroom_timer").state == "off"
     assert hass.states.get("sensor.bedroom_updated_last").state != "unknown"
     assert not client.is_connected  # connect-on-demand
+
+
+async def test_heard_again_is_read_straight_away(hass, bluetooth, client, adverts, clock):
+    entry = await setup(hass, bluetooth)
+    await heard(hass, adverts)
+    await settle(hass)
+    assert client.state_reads == 1
+    coordinator = entry.runtime_data
+    coordinator._async_handle_unavailable(service_info())
+    await hass.async_block_till_done()
+    assert hass.states.get("fan.bedroom").state == "unavailable"
+    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "off"
+    await heard(hass, adverts)  # well within a minute of the last read (clock unchanged)
+    await tick(hass, 22)  # past the read cooldown
+    assert client.state_reads == 2
+    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "on"
+    await tick(hass, 22)
+    assert client.state_reads == 2  # one read only, then the usual timing
+
+
+async def test_failed_exchange_shows_unreachable(hass, bluetooth, client, adverts):
+    entry = await setup(hass, bluetooth)
+    await heard(hass, adverts)
+    await settle(hass)
+    entry.runtime_data.fan._set_exchange_ok(False)
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "off"
+    assert hass.states.get("fan.bedroom").state != "unavailable"  # still heard
 
 
 async def test_reads_are_due_only_when_stale(hass, bluetooth, client, adverts):

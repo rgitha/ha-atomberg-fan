@@ -22,7 +22,8 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class AtombergFanEntity(PassiveBluetoothCoordinatorEntity[AtombergFanCoordinator]):
-    """An entity of one fan. Available once the fan is heard and read."""
+    """An entity of one fan. Available while the fan is heard; values not read
+    yet show as unknown."""
 
     _attr_has_entity_name = True
     _key: str
@@ -57,7 +58,7 @@ class AtombergFanEntity(PassiveBluetoothCoordinatorEntity[AtombergFanCoordinator
         """By Bluetooth (unless fixed to infrared) or infrared (for controls
         that work over it)."""
         coordinator = self.coordinator
-        if coordinator.bluetooth_used and super().available and coordinator.state is not None:
+        if coordinator.bluetooth_used and super().available:
             return True
         return self._infrared and coordinator.ir.available
 
