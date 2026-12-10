@@ -117,6 +117,7 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             self.fan.add_command_callback(self._on_command),
             self.fan.add_link_callback(self._on_link),
             self.fan.add_exchange_callback(self._on_exchange),
+            self.fan.add_subscriptions_callback(self.async_update_listeners),
             async_track_time_interval(
                 self.hass, self._async_check, timedelta(seconds=CHECK_INTERVAL)
             ),
