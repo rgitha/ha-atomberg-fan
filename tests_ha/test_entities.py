@@ -663,3 +663,21 @@ async def test_extras_show_what_was_sent(hass, bluetooth, client, adverts):
     assert hass.states.get("number.bedroom_custom_timer").state == "90.0"
     assert hass.states.get("switch.bedroom_motor_lock").state == "on"
     assert hass.states.get("switch.bedroom_buzzer").state == "on"
+
+
+async def test_subscriptions_follow_each_reading(hass, bluetooth, client, adverts):
+    """Each Service Changed reading at the start of a link updates the
+    Subscriptions sensor straight away, so every reading reaches history."""
+    entry = make_entry(hass, {})
+    registry = er.async_get(hass)
+    registry.async_get_or_create(
+        "sensor", "atomberg_fan", f"{entry.data['address']}_subscriptions",
+        config_entry=entry, suggested_object_id="bedroom_subscriptions", disabled_by=None,
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    fan = entry.runtime_data.fan
+    fan._set_subscriptions(["Service Changed (ind)"])
+    assert hass.states.get("sensor.bedroom_subscriptions").state == "Service Changed (ind)"
+    fan._set_subscriptions([])
+    assert hass.states.get("sensor.bedroom_subscriptions").state == "None"
