@@ -65,6 +65,8 @@ from .const import (
     ROUTE_NONE,
     ROUTES,
     STALE_AFTER,
+    UPDATED_LAST_OLDEST,
+    UPDATED_LAST_STEPS,
 )
 from .ir_route import IrRoute, IrUnavailable
 
@@ -100,6 +102,7 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._stopped = False
         self._failed_reads = 0  # background reads failed in a row
         self._read_when_heard = False  # it was gone: read as soon as it's heard again
+        self._updated_last_shown: str | None = None  # Updated last, as entities last saw it
         self.ir = IrRoute(hass, fan, self.async_update_listeners)
         self._last_route: str | None = None  # the route of the last command sent
         self._fixed_route: str | None = None  # as last applied
@@ -234,6 +237,7 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         if self.fan.last_read is not None and self.fan.last_read != self._last_full_read:
             self._last_full_read = self.fan.last_read
             self.last_update = dt_util.utcnow()
+            self._updated_last_shown = self.updated_last  # written just below
         self.async_update_listeners()
 
     @callback
@@ -277,9 +281,25 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             wait = FAILED_READ_BACKOFF[min(self._failed_reads, len(FAILED_READ_BACKOFF)) - 1]
         return monotonic_time_coarse() - max(times) >= wait
 
+    @property
+    def updated_last(self) -> str | None:
+        """Updated last: how old the last full read is, in steps
+        (UPDATED_LAST_STEPS); None before the first one."""
+        if self.last_update is None:
+            return None
+        age = (dt_util.utcnow() - self.last_update).total_seconds()
+        for limit, value in UPDATED_LAST_STEPS:
+            if age <= limit:
+                return value
+        return UPDATED_LAST_OLDEST
+
     @callback
     def _async_check(self, _now: datetime | None = None) -> None:
-        """Start a read if one is due, through the latest adapter or proxy."""
+        """Update Updated last when its step has changed, then start a read if
+        one is due, through the latest adapter or proxy."""
+        if (value := self.updated_last) != self._updated_last_shown:
+            self._updated_last_shown = value
+            self.async_update_listeners()
         if not self._is_due():
             return
         info = bluetooth.async_last_service_info(self.hass, self.address, connectable=True)

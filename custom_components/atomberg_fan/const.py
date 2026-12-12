@@ -32,6 +32,12 @@ CHECK_INTERVAL = 10
 # (seconds): the first failure, the second, then every later one. Any
 # successful exchange with the fan resets it.
 FAILED_READ_BACKOFF = (120.0, 180.0, 300.0)
+# Updated last: the value for an age of the last full read up to each limit
+# (seconds), else UPDATED_LAST_OLDEST. Within a minute allows for the read
+# starting at the next check after STALE_AFTER, and Home Assistant holding
+# back a poll for a few seconds.
+UPDATED_LAST_STEPS = ((90.0, "within_minute"), (600.0, "over_minute"), (3600.0, "over_10_minutes"))
+UPDATED_LAST_OLDEST = "over_hour"
 # A failed connection attempt counts towards the "can't connect" warning only
 # if the fan advertised within this many seconds: Home Assistant takes minutes
 # to notice a fan that went quiet, and that isn't the proxy's fault.
