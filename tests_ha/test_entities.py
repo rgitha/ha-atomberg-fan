@@ -681,3 +681,42 @@ async def test_subscriptions_follow_each_reading(hass, bluetooth, client, advert
     assert hass.states.get("sensor.bedroom_subscriptions").state == "Service Changed (ind)"
     fan._set_subscriptions([])
     assert hass.states.get("sensor.bedroom_subscriptions").state == "None"
+
+
+async def test_updated_last_steps(hass, bluetooth, client, adverts):
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+
+    await setup(hass, bluetooth)
+    coordinator = hass.config_entries.async_entries("atomberg_fan")[0].runtime_data
+    assert coordinator.updated_last is None  # not read yet
+    for age, value in ((60, "within_minute"), (89, "within_minute"), (91, "over_minute"),
+                       (599, "over_minute"), (601, "over_10_minutes"), (3601, "over_hour")):
+        coordinator.last_update = dt_util.utcnow() - timedelta(seconds=age)
+        assert coordinator.updated_last == value, age
+
+
+async def test_updated_last_follows_the_check_and_reads(hass, bluetooth, client, adverts):
+    from datetime import timedelta
+
+    await setup(hass, bluetooth)
+    await heard(hass, adverts)
+    await settle(hass)
+    state = hass.states.get("sensor.bedroom_updated_last")
+    coordinator = hass.config_entries.async_entries("atomberg_fan")[0].runtime_data
+    assert state.state == "within_minute"
+    assert state.attributes["fan_status_updated"] == coordinator.last_update.isoformat()
+
+    coordinator.last_update -= timedelta(minutes=5)  # no read since: older
+    coordinator._async_check()  # the check every 10 s, with no read due
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.bedroom_updated_last").state == "over_minute"
+
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.bedroom_update_status"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    state = hass.states.get("sensor.bedroom_updated_last")
+    assert state.state == "within_minute"
+    assert state.attributes["fan_status_updated"] == coordinator.last_update.isoformat()

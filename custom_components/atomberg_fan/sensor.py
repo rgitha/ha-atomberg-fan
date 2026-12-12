@@ -1,11 +1,10 @@
-"""Diagnostic sensors: the route in use, signal strength, when the
-fan last reported, the subscriptions switched on, and the extra fields of its
+"""Diagnostic sensors: the route in use, signal strength, how recently
+the fan reported, the subscriptions switched on, and the extra fields of its
 state string (best-guess names, not yet confirmed)."""
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
 
 from homeassistant.components import bluetooth
 from homeassistant.components.sensor import (
@@ -28,7 +27,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import AtombergFanConfigEntry
 from .aioatombergfan import FanDetails
-from .const import ROUTE_NONE, ROUTES
+from .const import ROUTE_NONE, ROUTES, UPDATED_LAST_OLDEST, UPDATED_LAST_STEPS
 from .coordinator import AtombergFanCoordinator
 from .entity import AtombergFanEntity
 
@@ -146,11 +145,15 @@ class AtombergSignal(AtombergFanEntity, SensorEntity):
 
 
 class AtombergUpdatedLast(AtombergFanEntity, SensorEntity):
-    """When the fan last reported its state."""
+    """How recently the fan's full state was read, in steps: it changes only
+    when the age crosses a step (checked at each read check) or a read
+    succeeds after one, so it adds no Activity entry at every read. The exact
+    time is the Fan status updated attribute."""
 
     _key = "updated_last"
     _attr_translation_key = "updated_last"
-    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = [value for _limit, value in UPDATED_LAST_STEPS] + [UPDATED_LAST_OLDEST]
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property
@@ -158,8 +161,13 @@ class AtombergUpdatedLast(AtombergFanEntity, SensorEntity):
         return True
 
     @property
-    def native_value(self) -> datetime | None:
-        return self.coordinator.last_update
+    def native_value(self) -> str | None:
+        return self.coordinator.updated_last
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | None]:
+        last = self.coordinator.last_update
+        return {"fan_status_updated": last.isoformat() if last else None}
 
 
 class AtombergSubscriptions(AtombergFanEntity, SensorEntity):
