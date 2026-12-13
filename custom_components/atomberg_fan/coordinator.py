@@ -64,7 +64,9 @@ from .const import (
     ROUTE_INFRARED,
     ROUTE_NONE,
     ROUTES,
+    JUST_NOW_FOR,
     STALE_AFTER,
+    UPDATED_LAST_JUST_NOW,
     UPDATED_LAST_OLDEST,
     UPDATED_LAST_STEPS,
 )
@@ -103,6 +105,8 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._failed_reads = 0  # background reads failed in a row
         self._read_when_heard = False  # it was gone: read as soon as it's heard again
         self._updated_last_shown: str | None = None  # Updated last, as entities last saw it
+        self._user_read = False  # a read the user asked for is in progress
+        self._just_read: datetime | None = None  # last_update of the last such read
         self.ir = IrRoute(hass, fan, self.async_update_listeners)
         self._last_route: str | None = None  # the route of the last command sent
         self._fixed_route: str | None = None  # as last applied
@@ -237,6 +241,7 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         if self.fan.last_read is not None and self.fan.last_read != self._last_full_read:
             self._last_full_read = self.fan.last_read
             self.last_update = dt_util.utcnow()
+            self._just_read = self.last_update if self._user_read else None
             self._updated_last_shown = self.updated_last  # written just below
         self.async_update_listeners()
 
@@ -281,6 +286,15 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             wait = FAILED_READ_BACKOFF[min(self._failed_reads, len(FAILED_READ_BACKOFF)) - 1]
         return monotonic_time_coarse() - max(times) >= wait
 
+    async def async_user_read(self) -> None:
+        """A full read the user asked for: Updated last shows Just now after
+        it, for JUST_NOW_FOR seconds. Errors go to the caller."""
+        self._user_read = True
+        try:
+            await self.fan.async_refresh(user=True)
+        finally:
+            self._user_read = False
+
     @property
     def updated_last(self) -> str | None:
         """Updated last: how old the last full read is, in steps
@@ -288,6 +302,8 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         if self.last_update is None:
             return None
         age = (dt_util.utcnow() - self.last_update).total_seconds()
+        if self._just_read is self.last_update and age <= JUST_NOW_FOR:
+            return UPDATED_LAST_JUST_NOW
         for limit, value in UPDATED_LAST_STEPS:
             if age <= limit:
                 return value

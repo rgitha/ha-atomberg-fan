@@ -100,6 +100,6 @@ class AtombergFanEntity(PassiveBluetoothCoordinatorEntity[AtombergFanCoordinator
             )
             return
         try:
-            await self.coordinator.fan.async_refresh(user=True)
+            await self.coordinator.async_user_read()
         except (AtombergError, BleakError, TimeoutError) as err:
             _LOGGER.warning("Could not update %s: %s", self.coordinator.fan.address, err)

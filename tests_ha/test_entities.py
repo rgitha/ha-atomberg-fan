@@ -718,5 +718,44 @@ async def test_updated_last_follows_the_check_and_reads(hass, bluetooth, client,
     )
     await hass.async_block_till_done()
     state = hass.states.get("sensor.bedroom_updated_last")
-    assert state.state == "within_minute"
+    assert state.state == "just_now"  # a read the user asked for
     assert state.attributes["fan_status_updated"] == coordinator.last_update.isoformat()
+
+
+async def test_update_status_shows_just_now(hass, bluetooth, client, adverts):
+    from datetime import timedelta
+
+    await setup(hass, bluetooth)
+    await heard(hass, adverts)
+    await settle(hass)  # a background read
+    coordinator = hass.config_entries.async_entries("atomberg_fan")[0].runtime_data
+    assert hass.states.get("sensor.bedroom_updated_last").state == "within_minute"
+
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.bedroom_update_status"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.bedroom_updated_last").state == "just_now"
+
+    coordinator.last_update -= timedelta(seconds=31)  # the same read, 31 s on
+    coordinator._just_read = coordinator.last_update
+    coordinator._async_check()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.bedroom_updated_last").state == "within_minute"
+
+
+async def test_failed_update_status_leaves_updated_last(hass, bluetooth, client, adverts):
+    from homeassistant.exceptions import HomeAssistantError
+
+    await setup(hass, bluetooth)
+    await heard(hass, adverts)
+    await settle(hass)
+    client.fail_connect = True
+    await client.disconnect()
+    await hass.async_block_till_done()
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            "button", "press", {"entity_id": "button.bedroom_update_status"}, blocking=True
+        )
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.bedroom_updated_last").state == "within_minute"

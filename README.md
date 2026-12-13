@@ -56,7 +56,7 @@ Diagnostic:
 | Identify | Blinks the speed LEDs, to find which fan this is |
 | Update status | Reads the fan now |
 | Route | The route in use: **Bluetooth** or **Infrared**, the one the last command went by; **None** when no route is available |
-| Updated last | How recently the fan's full state, extra details included, was read: **Within a minute**, **Over a minute ago**, **Over 10 minutes ago** or **Over an hour ago**. The exact time is in its Fan status updated attribute |
+| Updated last | How recently the fan's full state, extra details included, was read: **Within a minute**, **Over a minute ago**, **Over 10 minutes ago** or **Over an hour ago**. **Just now** for about 30 seconds after Update status. The exact time is in its Fan status updated attribute |
 | Signal strength | Signal strength of the fan's Bluetooth |
 | Connection status | **OK** or **Unreachable**; Unreachable when the fan isn't heard or the last exchange failed |
 | Connection link | Whether the Bluetooth link is open (**Active** or **Idle**). Disabled by default |

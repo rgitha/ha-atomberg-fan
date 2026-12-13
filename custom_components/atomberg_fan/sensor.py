@@ -27,7 +27,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import AtombergFanConfigEntry
 from .aioatombergfan import FanDetails
-from .const import ROUTE_NONE, ROUTES, UPDATED_LAST_OLDEST, UPDATED_LAST_STEPS
+from .const import ROUTE_NONE, ROUTES, UPDATED_LAST_JUST_NOW, UPDATED_LAST_OLDEST, UPDATED_LAST_STEPS
 from .coordinator import AtombergFanCoordinator
 from .entity import AtombergFanEntity
 
@@ -153,7 +153,7 @@ class AtombergUpdatedLast(AtombergFanEntity, SensorEntity):
     _key = "updated_last"
     _attr_translation_key = "updated_last"
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = [value for _limit, value in UPDATED_LAST_STEPS] + [UPDATED_LAST_OLDEST]
+    _attr_options = [UPDATED_LAST_JUST_NOW] + [value for _limit, value in UPDATED_LAST_STEPS] + [UPDATED_LAST_OLDEST]
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property

@@ -38,6 +38,10 @@ FAILED_READ_BACKOFF = (120.0, 180.0, 300.0)
 # back a poll for a few seconds.
 UPDATED_LAST_STEPS = ((90.0, "within_minute"), (600.0, "over_minute"), (3600.0, "over_10_minutes"))
 UPDATED_LAST_OLDEST = "over_hour"
+# After a read the user asked for (Update status, update_entity), Updated last
+# shows this for this many seconds, as feedback; background reads never do.
+UPDATED_LAST_JUST_NOW = "just_now"
+JUST_NOW_FOR = 30.0
 # A failed connection attempt counts towards the "can't connect" warning only
 # if the fan advertised within this many seconds: Home Assistant takes minutes
 # to notice a fan that went quiet, and that isn't the proxy's fault.
