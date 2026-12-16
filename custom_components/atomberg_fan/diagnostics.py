@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from time import monotonic
 from typing import Any
 
 from homeassistant.components import bluetooth
@@ -10,9 +11,9 @@ from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant
 
 from . import AtombergFanConfigEntry
-from .const import CONF_DEVICE_ID
+from .const import CONF_DEVICE_ID, ROUTE_BLUETOOTH, ROUTE_WIFI
 
-TO_REDACT = {CONF_ADDRESS, CONF_DEVICE_ID, "title"}
+TO_REDACT = {CONF_ADDRESS, CONF_DEVICE_ID, "title", "ip"}
 
 
 async def async_get_config_entry_diagnostics(
@@ -20,7 +21,19 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     coordinator = entry.runtime_data
     fan = coordinator.fan
-    info = bluetooth.async_last_service_info(hass, fan.address, connectable=True)
+    bluetooth_route = coordinator.route == ROUTE_BLUETOOTH
+    info = (
+        bluetooth.async_last_service_info(hass, fan.address, connectable=True)
+        if bluetooth_route
+        else None
+    )
+    wifi = None
+    if coordinator.route == ROUTE_WIFI:
+        last_heard = getattr(fan, "last_heard", None)
+        wifi = {
+            "ip": getattr(fan, "ip", None),
+            "last_heard_seconds_ago": None if last_heard is None else round(monotonic() - last_heard, 1),
+        }
     return {
         "entry": async_redact_data(
             {"title": entry.title, "data": dict(entry.data), "options": dict(entry.options)},
@@ -34,10 +47,12 @@ async def async_get_config_entry_diagnostics(
         "extras_sent": dict(fan.extras),
         "persistent": fan.persistent,
         "connected": fan.connected,
-        "heard": coordinator.available,
+        "route": coordinator.route,
+        "heard": coordinator.route_available,
         "last_update": coordinator.last_update.isoformat() if coordinator.last_update else None,
         "advertisement": None if info is None else {
             "rssi": info.rssi,
             "source": info.source,
         },
+        "wifi": None if wifi is None else async_redact_data(wifi, TO_REDACT),
     }

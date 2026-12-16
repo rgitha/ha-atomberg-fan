@@ -1,5 +1,4 @@
-"""The infrared route: settings, the Route setting, fallback and the receiver."""
-import asyncio
+"""The infrared route: its settings from Configure, sending and the receiver."""
 from unittest.mock import patch
 
 import pytest
@@ -8,10 +7,11 @@ from infrared_protocols.commands.nec import NECCommand
 
 from custom_components.atomberg_fan import ir_route
 from custom_components.atomberg_fan.aioatombergfan import ir
-from custom_components.atomberg_fan.aioatombergfan import device as devmod
 
-from .conftest import make_entry, service_info
-from .test_entities import heard, settle, setup
+from custom_components.atomberg_fan.aioatombergfan.state import decode_state_string
+
+from .conftest import FakeClient, make_entry
+from .test_entities import settle, setup
 
 SEND = "custom_components.atomberg_fan.ir_route.async_send_command"
 SUBSCRIBE = "custom_components.atomberg_fan.ir_route.async_subscribe_receiver"
@@ -53,57 +53,33 @@ async def choose(hass, entity_id, option):
     await hass.async_block_till_done()
 
 
-async def setup_ir(hass, bluetooth, client, adverts, route="infrared", read=True):
-    entry = await setup(hass, bluetooth)
-    if read:
-        await heard(hass, adverts)
-        await settle(hass)
-    await choose(hass, "select.bedroom_infrared_emitter", "Hall emitter")
-    await choose(hass, "select.bedroom_infrared_receiver", "Hall receiver")
-    await choose(hass, "select.bedroom_route", route)
+async def setup_ir(hass, bluetooth, infrared, route="infrared", known=True):
+    """A fan with the emitter and receiver chosen in Configure. Infrared
+    can't read the fan: ``known`` gives it a state to start from (off,
+    speed 4, LEDs off), as if it had been read."""
+    _sent, _heard, emitter, receiver = infrared
+    entry = await setup(
+        hass, bluetooth, {"route": route, "ir_emitter": emitter.id, "ir_receiver": receiver.id}
+    )
+    if known and route == "infrared":
+        entry.runtime_data.fan._emit(decode_state_string(FakeClient().state_string()))
+        await hass.async_block_till_done()
     return entry
 
 
-async def test_settings_apply_without_reload(hass, bluetooth, client, adverts, infrared):
-    _sent, _heard, emitter, receiver = infrared
-    entry = await setup(hass, bluetooth)
-    coordinator = entry.runtime_data
-    select = hass.states.get("select.bedroom_infrared_emitter")
-    assert select.state == "none" and select.attributes["options"] == ["none", "Hall emitter"]
-    assert hass.states.get("select.bedroom_route").state == "automatic"
-    await choose(hass, "select.bedroom_infrared_emitter", "Hall emitter")
-    await choose(hass, "select.bedroom_infrared_receiver", "Hall receiver")
-    assert entry.options["ir_emitter"] == emitter.id and entry.options["ir_receiver"] == receiver.id
-    assert entry.runtime_data is coordinator  # not reloaded
-    assert coordinator.ir.emitter == emitter.entity_id
-    assert hass.states.get("select.bedroom_infrared_emitter").state == "Hall emitter"
-    assert hass.states.get("select.bedroom_route").attributes["options"] == [
-        "automatic", "bluetooth", "infrared"
-    ]
+async def test_settings_come_from_configure(hass, bluetooth, client, adverts, infrared):
+    _sent, heard_cb, emitter, _receiver = infrared
+    entry = await setup_ir(hass, bluetooth, infrared)
+    assert entry.runtime_data.ir.emitter == emitter.entity_id
+    assert len(heard_cb) == 1
+    for entity_id in ("select.bedroom_infrared_emitter", "select.bedroom_infrared_receiver",
+                      "select.bedroom_route"):
+        assert hass.states.get(entity_id) is None  # moved to Configure
 
 
-async def test_settings_greyed_out_without_infrared_devices(hass, bluetooth, client, adverts):
-    await setup(hass, bluetooth)
-    for entity_id in ("select.bedroom_infrared_emitter", "select.bedroom_infrared_receiver"):
-        assert hass.states.get(entity_id).state == "unavailable"
-    assert hass.states.get("select.bedroom_route").state == "automatic"  # never greyed out
-
-
-async def test_infrared_route_needs_an_emitter(hass, bluetooth, client, adverts, infrared):
-    from homeassistant.exceptions import HomeAssistantError
-
-    entry = await setup(hass, bluetooth)
-    with pytest.raises(HomeAssistantError) as err:
-        await choose(hass, "select.bedroom_route", "infrared")
-    assert err.value.translation_key == "no_infrared_emitter"
-    assert hass.states.get("select.bedroom_route").state == "automatic"
-    assert "route" not in entry.options
-
-
-async def test_fixed_infrared_sends_by_infrared(hass, bluetooth, client, adverts, infrared):
+async def test_infrared_sends_by_infrared(hass, bluetooth, client, adverts, infrared):
     sent, *_ = infrared
-    await setup_ir(hass, bluetooth, client, adverts)
-    writes = len(client.writes)
+    await setup_ir(hass, bluetooth, infrared)
     await hass.services.async_call("fan", "turn_on", {"entity_id": "fan.bedroom"}, blocking=True)
     await hass.services.async_call(
         "fan", "set_percentage", {"entity_id": "fan.bedroom", "percentage": 40}, blocking=True
@@ -111,20 +87,19 @@ async def test_fixed_infrared_sends_by_infrared(hass, bluetooth, client, adverts
     await hass.services.async_call(
         "light", "turn_on", {"entity_id": "light.bedroom_led"}, blocking=True
     )
-    await hass.services.async_call(  # already on: nothing to press
+    await hass.services.async_call(  # on now: nothing to press
         "light", "turn_on", {"entity_id": "light.bedroom_led"}, blocking=True
     )
     assert sent == [0x91, 0x90, 0x97]  # power (known off), speed 2, LED
-    assert len(client.writes) == writes  # nothing by Bluetooth
+    assert client.writes == [] and client.connects == 0  # nothing by Bluetooth
     fan = hass.states.get("fan.bedroom")
     assert fan.state == "on" and fan.attributes["percentage"] == 40
     assert hass.states.get("light.bedroom_led").state == "on"
 
 
-async def test_automatic_falls_back_when_nothing_sent(hass, bluetooth, client, adverts, infrared):
+async def test_boost_by_infrared(hass, bluetooth, client, adverts, infrared):
     sent, *_ = infrared
-    await setup_ir(hass, bluetooth, client, adverts, route="automatic")
-    client.fail_connect = True
+    await setup_ir(hass, bluetooth, infrared)
     await hass.services.async_call(
         "fan", "set_preset_mode", {"entity_id": "fan.bedroom", "preset_mode": "boost"}, blocking=True
     )
@@ -132,37 +107,9 @@ async def test_automatic_falls_back_when_nothing_sent(hass, bluetooth, client, a
     assert hass.states.get("fan.bedroom").attributes["preset_mode"] == "boost"
 
 
-async def test_no_fallback_once_sent(hass, bluetooth, client, adverts, infrared, monkeypatch):
-    from homeassistant.exceptions import HomeAssistantError
-
-    sent, *_ = infrared
-    await setup_ir(hass, bluetooth, client, adverts, route="automatic")
-    monkeypatch.setattr(devmod, "ACK_TIMEOUT", 0.01)
-
-    async def _no_ack(*_args, **_kwargs):
-        await asyncio.sleep(1)
-
-    monkeypatch.setattr(client, "write_gatt_char", _no_ack)
-    with pytest.raises(HomeAssistantError):
-        await hass.services.async_call(
-            "switch", "turn_on", {"entity_id": "switch.bedroom_sleep_mode"}, blocking=True
-        )
-    assert sent == []
-
-
-async def test_bluetooth_only_commands_ignore_infrared(hass, bluetooth, client, adverts, infrared):
-    sent, *_ = infrared
-    await setup_ir(hass, bluetooth, client, adverts, route="automatic")
-    await hass.services.async_call(
-        "button", "press", {"entity_id": "button.bedroom_identify"}, blocking=True
-    )
-    await settle(hass)
-    assert sent == []
-
-
 async def test_timer_by_infrared(hass, bluetooth, client, adverts, infrared):
     sent, *_ = infrared
-    await setup_ir(hass, bluetooth, client, adverts)
+    await setup_ir(hass, bluetooth, infrared)
     await choose(hass, "select.bedroom_timer", "3h")
     assert sent == [0x92]
     await choose(hass, "select.bedroom_timer", "off")
@@ -172,7 +119,7 @@ async def test_timer_by_infrared(hass, bluetooth, client, adverts, infrared):
 
 async def test_receiver_updates_and_ignores_our_own(hass, bluetooth, client, adverts, infrared):
     sent, heard_cb, *_ = infrared
-    await setup_ir(hass, bluetooth, client, adverts)
+    await setup_ir(hass, bluetooth, infrared)
     assert len(heard_cb) == 1
 
     def press(button):
@@ -193,66 +140,120 @@ async def test_receiver_updates_and_ignores_our_own(hass, bluetooth, client, adv
 
 async def test_available_by_infrared_when_not_heard(hass, bluetooth, client, adverts, infrared):
     sent, *_ = infrared
-    await setup_ir(hass, bluetooth, client, adverts, read=False)
+    await setup_ir(hass, bluetooth, infrared, known=False)
     assert hass.states.get("fan.bedroom").state == "unknown"  # available, state unknown
     assert hass.states.get("number.bedroom_speed_trim") is None
     await hass.services.async_call("fan", "turn_off", {"entity_id": "fan.bedroom"}, blocking=True)
     assert sent == [0x91]  # state unknown: the toggle is sent
+    assert hass.states.get("fan.bedroom").state == "unknown"  # and nothing reads it
 
 
 async def test_route_sensor(hass, bluetooth, client, adverts, infrared):
     _sent, _heard, emitter, _receiver = infrared
-    await setup_ir(hass, bluetooth, client, adverts, route="automatic")
-    sensor = "sensor.bedroom_route"
-    assert hass.states.get(sensor).state == "bluetooth"
-    await choose(hass, "select.bedroom_route", "infrared")
+    await setup_ir(hass, bluetooth, infrared)
+    sensor = "sensor.bedroom_connection_route"
     assert hass.states.get(sensor).state == "infrared"
+    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "on"
     hass.states.async_set(emitter.entity_id, "unavailable")
     await hass.async_block_till_done()
-    assert hass.states.get(sensor).state == "none"
+    assert hass.states.get(sensor).state == "infrared"  # the chosen route, though the emitter is gone
+    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "off"
+    assert hass.states.get("fan.bedroom").state == "unavailable"
 
 
-async def test_infrared_route_fails_and_recovers(hass, bluetooth, client, adverts, infrared):
+async def test_infrared_failure_shows_an_error(hass, bluetooth, client, adverts, infrared):
     from homeassistant.exceptions import HomeAssistantError
 
-    sent, *_ = infrared
-    await setup_ir(hass, bluetooth, client, adverts, route="automatic")
-    client.fail_connect = True
-    await hass.services.async_call("fan", "turn_on", {"entity_id": "fan.bedroom"}, blocking=True)
-    await hass.async_block_till_done()
-    assert sent == [0x91]
-    assert hass.states.get("sensor.bedroom_route").state == "infrared"  # fell back
-    client.fail_connect = False
-    await hass.services.async_call("fan", "turn_off", {"entity_id": "fan.bedroom"}, blocking=True)
-    await hass.async_block_till_done()
-    assert hass.states.get("sensor.bedroom_route").state == "bluetooth"
+    await setup_ir(hass, bluetooth, infrared)
     with patch(SEND, side_effect=HomeAssistantError("blaster offline")):
-        await choose(hass, "select.bedroom_route", "infrared")
-        with pytest.raises(HomeAssistantError):  # fixed: no fallback
+        with pytest.raises(HomeAssistantError):  # no fallback to Bluetooth
             await hass.services.async_call("fan", "turn_on", {"entity_id": "fan.bedroom"}, blocking=True)
     assert hass.states.get("fan.bedroom").state == "off"
+    assert client.connects == 0
 
 
-async def test_fixed_infrared_leaves_bluetooth_alone(hass, bluetooth, client, adverts, infrared):
-    await setup_ir(hass, bluetooth, client, adverts)
+async def test_infrared_leaves_bluetooth_alone(hass, bluetooth, client, adverts, infrared):
+    await setup_ir(hass, bluetooth, infrared)
     await settle(hass)
-    assert not client.is_connected
-    connects = client.connects
-    assert hass.states.get("button.bedroom_update_status").state == "unavailable"
-    assert hass.states.get("button.bedroom_identify").state == "unavailable"
+    assert adverts == []  # Bluetooth isn't followed
+    assert client.connects == 0
+    for entity_id in ("button.bedroom_update_status", "button.bedroom_identify",
+                      "sensor.bedroom_signal_strength", "number.bedroom_speed_trim"):
+        state = hass.states.get(entity_id)
+        assert state is None or state.state == "unavailable", entity_id
     assert hass.states.get("fan.bedroom").state != "unavailable"
-    await heard(hass, adverts)
-    await settle(hass)
-    assert client.connects == connects  # not read over Bluetooth
 
 
-async def test_fixed_bluetooth_leaves_infrared_alone(hass, bluetooth, client, adverts, infrared):
+async def test_bluetooth_leaves_infrared_alone(hass, bluetooth, client, adverts, infrared):
     from homeassistant.exceptions import HomeAssistantError
 
     sent, heard_cb, *_ = infrared
-    await setup_ir(hass, bluetooth, client, adverts, route="bluetooth")
+    await setup_ir(hass, bluetooth, infrared, route="bluetooth")
     assert heard_cb == []  # the receiver isn't used
     client.fail_connect = True
     with pytest.raises(HomeAssistantError):  # no fallback to infrared
         await hass.services.async_call("fan", "turn_on", {"entity_id": "fan.bedroom"}, blocking=True)
     assert sent == []
+
+
+# --- the last known state, kept across reloads and restarts -----------------
+
+def saved(hass_storage, entry):
+    return hass_storage[f"atomberg_fan.{entry.entry_id}.state"]["data"]
+
+
+async def test_presses_are_saved_and_restored_after_a_reload(
+    hass, bluetooth, client, adverts, infrared, hass_storage
+):
+    entry = await setup_ir(hass, bluetooth, infrared)
+    await hass.services.async_call("fan", "turn_on", {"entity_id": "fan.bedroom"}, blocking=True)
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": "light.bedroom_led"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert saved(hass_storage, entry)["power"] is True and saved(hass_storage, entry)["led"] is True
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("fan.bedroom").state == "on"
+    assert hass.states.get("light.bedroom_led").state == "on"
+    assert hass.states.get("fan.bedroom").attributes.get("assumed_state") is None
+
+
+async def test_remote_presses_heard_are_saved(hass, bluetooth, client, adverts, infrared, hass_storage):
+    _sent, heard_cb, *_ = infrared
+    entry = await setup_ir(hass, bluetooth, infrared)
+    timings = NECCommand(address=0xF300, command=ir.CODES[ir.SPEED_3], modulation=38000).get_raw_timings()
+    heard_cb[0](ir_route.InfraredReceivedSignal(timings=timings))
+    await hass.async_block_till_done()
+    assert saved(hass_storage, entry)["speed"] == 3 and saved(hass_storage, entry)["power"] is True
+
+
+async def test_the_state_is_restored_after_a_restart(hass, bluetooth, client, adverts, infrared, hass_storage):
+    """Saved by an earlier run: the stored state is what the fan starts from."""
+    from dataclasses import asdict
+
+    _sent, _heard, emitter, receiver = infrared
+    entry = make_entry(hass, {"route": "infrared", "ir_emitter": emitter.id, "ir_receiver": receiver.id})
+    state = decode_state_string(FakeClient().state_string())
+    state.power, state.speed, state.sleep = True, 5, True
+    hass_storage[f"atomberg_fan.{entry.entry_id}.state"] = {
+        "version": 1, "minor_version": 1, "key": f"atomberg_fan.{entry.entry_id}.state",
+        "data": asdict(state),
+    }
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    fan = hass.states.get("fan.bedroom")
+    assert fan.state == "on" and fan.attributes["percentage"] == 100
+    assert hass.states.get("switch.bedroom_sleep_mode").state == "on"
+
+
+async def test_deleting_the_fan_deletes_its_saved_state(
+    hass, bluetooth, client, adverts, infrared, hass_storage
+):
+    entry = await setup_ir(hass, bluetooth, infrared)
+    await hass.services.async_call("fan", "turn_on", {"entity_id": "fan.bedroom"}, blocking=True)
+    await hass.async_block_till_done()
+    assert f"atomberg_fan.{entry.entry_id}.state" in hass_storage
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert f"atomberg_fan.{entry.entry_id}.state" not in hass_storage

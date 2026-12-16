@@ -1,6 +1,9 @@
 """Constants for the Atomberg Fan integration."""
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from .aioatombergfan import model
 
 DOMAIN = "atomberg_fan"
@@ -8,16 +11,16 @@ DOMAIN = "atomberg_fan"
 CONF_SERIES = "series"
 CONF_DEVICE_ID = "device_id"
 CONF_PERSISTENT = "persistent"
-# Infrared, set from the device's configuration entities.
+# Infrared, chosen in Configure.
 CONF_IR_EMITTER = "ir_emitter"  # entity registry id, or absent
 CONF_IR_RECEIVER = "ir_receiver"  # entity registry id, or absent
-CONF_ROUTE = "route"  # automatic, or a fixed route
-ROUTE_AUTOMATIC = "automatic"
-# Routes, best first: automatic uses the first available one.
+CONF_ROUTE = "route"  # the route chosen in Configure
 ROUTE_BLUETOOTH = "bluetooth"
+ROUTE_WIFI = "wifi"
 ROUTE_INFRARED = "infrared"
-ROUTES = (ROUTE_BLUETOOTH, ROUTE_INFRARED)
-ROUTE_NONE = "none"  # the Route sensor: no route available
+ROUTES = (ROUTE_BLUETOOTH, ROUTE_WIFI, ROUTE_INFRARED)
+# DHCP and the Wi-Fi listener: listen this long for a fan's broadcasts (seconds).
+WIFI_SCAN_SECONDS = 3.0
 # Between infrared presses that make one change (seconds).
 IR_PRESS_GAP = 0.4
 # A press the receiver hears within this long of sending the same one is
@@ -52,3 +55,13 @@ HEARD_RECENTLY = 30
 def model_name(series: str | None) -> str:
     """The model's name, or its series code when unknown."""
     return model(series).name
+
+
+def entry_route(options: Mapping[str, Any], data: Mapping[str, Any]) -> str:
+    """The route chosen for a fan; anything else (a saved "automatic", or
+    none) gets the fan's default: Bluetooth when its Bluetooth address is
+    known, else Wi-Fi."""
+    route = options.get(CONF_ROUTE)
+    if route in ROUTES:
+        return route
+    return ROUTE_BLUETOOTH if data.get("address") else ROUTE_WIFI

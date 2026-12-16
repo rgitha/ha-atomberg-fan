@@ -27,7 +27,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import AtombergFanConfigEntry
 from .aioatombergfan import FanDetails
-from .const import ROUTE_NONE, ROUTES, UPDATED_LAST_JUST_NOW, UPDATED_LAST_OLDEST, UPDATED_LAST_STEPS
+from .const import ROUTE_BLUETOOTH, ROUTES, UPDATED_LAST_JUST_NOW, UPDATED_LAST_OLDEST, UPDATED_LAST_STEPS
 from .coordinator import AtombergFanCoordinator
 from .entity import AtombergFanEntity
 
@@ -42,6 +42,8 @@ class DetailDescription(SensorEntityDescription):
 DETAILS: tuple[DetailDescription, ...] = (
     DetailDescription(
         key="motor_speed",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
         translation_key="motor_speed",
         native_unit_of_measurement=REVOLUTIONS_PER_MINUTE,
         state_class=SensorStateClass.MEASUREMENT,
@@ -49,6 +51,8 @@ DETAILS: tuple[DetailDescription, ...] = (
     ),
     DetailDescription(
         key="voltage",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
         device_class=SensorDeviceClass.VOLTAGE,
         native_unit_of_measurement=UnitOfElectricPotential.VOLT,
         state_class=SensorStateClass.MEASUREMENT,
@@ -56,6 +60,8 @@ DETAILS: tuple[DetailDescription, ...] = (
     ),
     DetailDescription(
         key="current",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
         device_class=SensorDeviceClass.CURRENT,
         native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
         state_class=SensorStateClass.MEASUREMENT,
@@ -63,6 +69,8 @@ DETAILS: tuple[DetailDescription, ...] = (
     ),
     DetailDescription(
         key="board_temperature",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
         translation_key="board_temperature",
         device_class=SensorDeviceClass.TEMPERATURE,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
@@ -81,6 +89,8 @@ DETAILS: tuple[DetailDescription, ...] = (
     ),
     DetailDescription(
         key="restarts",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
         translation_key="restarts",
         state_class=SensorStateClass.TOTAL_INCREASING,
         value=lambda d: d.restarts,
@@ -106,12 +116,13 @@ async def async_setup_entry(
 
 
 class AtombergRouteInUse(AtombergFanEntity, SensorEntity):
-    """The route in use: the last command's, or the first available one."""
+    """The chosen route, whether or not the fan is reachable on it (that's
+    Connection status)."""
 
     _key = "route_in_use"
     _attr_translation_key = "route"
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = [*ROUTES, ROUTE_NONE]
+    _attr_options = list(ROUTES)
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property
@@ -120,7 +131,7 @@ class AtombergRouteInUse(AtombergFanEntity, SensorEntity):
 
     @property
     def native_value(self) -> str:
-        return self.coordinator.route_in_use
+        return self.coordinator.route
 
 
 class AtombergSignal(AtombergFanEntity, SensorEntity):
@@ -134,7 +145,7 @@ class AtombergSignal(AtombergFanEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
-        return self.coordinator.available
+        return self.coordinator.route == ROUTE_BLUETOOTH and self.coordinator.route_available
 
     @property
     def native_value(self) -> int | None:
@@ -181,6 +192,10 @@ class AtombergSubscriptions(AtombergFanEntity, SensorEntity):
     _attr_entity_registry_enabled_default = False
 
     @property
+    def available(self) -> bool:
+        return self.coordinator.route == ROUTE_BLUETOOTH and self.coordinator.route_available
+
+    @property
     def native_value(self) -> str | None:
         on = self.coordinator.fan.subscriptions
         if on is None:
@@ -189,10 +204,10 @@ class AtombergSubscriptions(AtombergFanEntity, SensorEntity):
 
 
 class AtombergDetail(AtombergFanEntity, SensorEntity):
-    """One extra field of the fan's state string."""
+    """One extra field of the fan's state string. Diagnostic, except Runtime
+    (with the sensors)."""
 
     entity_description: DetailDescription
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(
         self, coordinator: AtombergFanCoordinator, description: DetailDescription

@@ -1,6 +1,7 @@
 """Home Assistant test setup, and a fake fan that acts like the real one."""
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from types import SimpleNamespace
@@ -84,6 +85,11 @@ class FakeClient:
     async def write_gatt_char(self, _uuid, data, response=True) -> None:
         cmd = json.loads(bytes(data))
         self.writes.append(cmd)
+        self.apply(cmd)
+        if self.notify:
+            self.notify(None, self.state_bytes())
+
+    def apply(self, cmd: dict) -> None:
         assert len(cmd) == 1, "the fan ignores a command with two settings"
         ((key, value),) = cmd.items()
         if key == "speed":
@@ -101,18 +107,19 @@ class FakeClient:
         else:
             bit = {"power": 0x10, "led": 0x20, "sleep": 0x80}[key]
             self.flags = (self.flags | bit) if value else (self.flags & ~bit)
-        if self.notify:
-            self.notify(None, self.state_bytes())
+
+    def state_string(self) -> str:
+        return (
+            f"{self.flags},1,Z,10,158.80,159,240,R1,565,4,725,11541641,156802869,27979229,0,"
+            "0.93,24.00,1,77142859,0,0,0,323,0,321,END"
+        )
 
     async def read_gatt_char(self, uuid):
         if uuid == CMD_CHAR:
             self.state_reads += 1
             return self.state_bytes()
         self.string_reads += 1
-        return (
-            f"{self.flags},1,Z,10,158.80,159,240,R1,565,4,725,11541641,156802869,27979229,0,"
-            "0.93,24.00,1,77142859,0,0,0,323,0,321,END"
-        ).encode()
+        return self.state_string().encode()
 
 
 @pytest.fixture
@@ -146,12 +153,15 @@ def service_info(address: str = ADDRESS, name: str = NAME, rssi: int = -60):
     )
 
 
-def make_entry(hass, options=None, series: str = "R1") -> MockConfigEntry:
+DEVICE_ID = "34cdb0000001"
+
+
+def make_entry(hass, options=None, series: str = "R1", *, data=None, unique_id=DEVICE_ID) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Bedroom",
-        unique_id=ADDRESS.lower(),  # format_mac
-        data={"address": ADDRESS, "series": series, "device_id": "34cdb0000001"},
+        unique_id=unique_id,
+        data=data or {"address": ADDRESS, "series": series, "device_id": DEVICE_ID},
         options=options or {},
     )
     entry.add_to_hass(hass)
@@ -174,6 +184,7 @@ def bluetooth(adverts):
     patches = [
         patch(f"{BT}.async_ble_device_from_address", return_value=info.device),
         patch(f"{BT}.async_last_service_info", return_value=info),
+        patch(f"{BT}.async_discovered_service_info", return_value=[info]),
         patch(f"{BT}.async_rediscover_address"),
         patch(f"{BT}.async_scanner_by_source", return_value=SimpleNamespace(name="esp32-proxy")),
         patch(f"{BT_COORD}.async_address_present", return_value=True),
@@ -203,3 +214,99 @@ def clock():
         "custom_components.atomberg_fan.aioatombergfan.device.monotonic", lambda: now[0]
     ):
         yield now
+
+
+# --- Wi-Fi: a fake network, so no socket is opened
+
+WIFI_IP = "192.0.2.10"
+
+
+class FakeWifiFan(FakeClient):
+    """The fan on the network: applies commands sent to it and broadcasts
+    its state (when ``answers``), like the real one."""
+
+    def __init__(self, device_id: str = DEVICE_ID) -> None:
+        super().__init__()
+        self.device_id = device_id
+        self.received: list[dict] = []
+        self.answers = True  # broadcasts its state after a command or a read
+        self.applies = True  # changes its state on a command
+
+
+class FakeTransport:
+    def __init__(self, network: FakeNetwork) -> None:
+        self._network = network
+
+    def sendto(self, data: bytes, addr) -> None:
+        self._network.deliver(addr[0], data)
+
+    def close(self) -> None:
+        pass
+
+
+class FakeNetwork:
+    """Stands in for UDP: the listener's sends reach the fake fans, and
+    their broadcasts reach every running listener."""
+
+    def __init__(self) -> None:
+        self.fans: dict[str, FakeWifiFan] = {}
+        self.listeners: list = []
+        self.starts = 0
+
+    def add(self, fan: FakeWifiFan, ip: str = WIFI_IP) -> FakeWifiFan:
+        self.fans[ip] = fan
+        return fan
+
+    def broadcast(self, ip: str = WIFI_IP) -> None:
+        fan = self.fans[ip]
+        payload = json.dumps({"device_id": fan.device_id, "state_string": fan.state_string()})
+        self._send_all(payload.encode().hex().encode(), ip)
+
+    def beacon(self, ip: str = WIFI_IP) -> None:
+        self._send_all(f"{self.fans[ip].device_id}_R1".encode(), ip)
+
+    def _send_all(self, data: bytes, ip: str) -> None:
+        for listener in [l for l in self.listeners if l.running]:
+            asyncio.get_running_loop().call_soon(listener.datagram_received, data, (ip, 5625))
+
+    def deliver(self, ip: str, data: bytes) -> None:
+        fan = self.fans.get(ip)
+        if fan is None:
+            return
+        cmd = json.loads(data)
+        fan.received.append(cmd)
+        if "read" not in cmd and fan.applies:
+            fan.apply(cmd)
+        if fan.answers:
+            self.broadcast(ip)
+
+
+@pytest.fixture
+def network(monkeypatch):
+    """The fake network, with the Wi-Fi waits shortened. Each listener that
+    starts hears a beacon from every fan, as a scan would."""
+    from custom_components.atomberg_fan import config_flow, wifi_route
+    from custom_components.atomberg_fan.aioatombergfan import wifi
+
+    net = FakeNetwork()
+
+    class FakeListener(wifi.WifiListener):
+        async def async_start(self, host: str = "0.0.0.0") -> None:
+            self._transport = FakeTransport(net)
+            net.listeners.append(self)
+            net.starts += 1
+            for ip in net.fans:
+                net.beacon(ip)
+
+        def close(self) -> None:
+            super().close()
+            if self in net.listeners:
+                net.listeners.remove(self)
+
+    monkeypatch.setattr(wifi_route, "WifiListener", FakeListener)
+    monkeypatch.setattr(config_flow, "WIFI_SCAN_SECONDS", 0.01)
+    monkeypatch.setattr(wifi, "CONFIRM_TIMEOUT", 0.05)
+    monkeypatch.setattr(wifi, "READ_BACK_TIMEOUT", 0.05)
+    monkeypatch.setattr(wifi, "READ_TIMEOUT", 0.1)
+    monkeypatch.setattr(wifi, "IDENTIFY_INTERVAL", 0.0)
+    return net

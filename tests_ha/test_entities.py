@@ -32,7 +32,9 @@ async def settle(hass):
 
 async def test_not_in_range_retries_setup(hass):
     entry = make_entry(hass)
-    with patch("homeassistant.components.bluetooth.async_ble_device_from_address", return_value=None):
+    with patch("homeassistant.components.bluetooth.async_ble_device_from_address", return_value=None), patch(
+        "homeassistant.components.bluetooth.async_discovered_service_info", return_value=[]
+    ), patch("homeassistant.components.bluetooth.async_last_service_info", return_value=None):
         await hass.config_entries.async_setup(entry.entry_id)
     assert entry.state is ConfigEntryState.SETUP_RETRY
 
@@ -182,11 +184,6 @@ async def test_diagnostic_entities(hass, bluetooth, client, adverts):
 
     expected = {
         "sensor.bedroom_signal_strength": "-60",
-        "sensor.bedroom_motor_speed": "240",
-        "sensor.bedroom_voltage": "158.8",
-        "sensor.bedroom_current": "0.93",
-        "sensor.bedroom_board_temperature": "24.0",
-        "sensor.bedroom_restarts": "4",
         "binary_sensor.bedroom_wi_fi_configured": "on",
     }
     for entity_id, value in expected.items():
@@ -195,11 +192,24 @@ async def test_diagnostic_entities(hass, bluetooth, client, adverts):
         assert entity.entity_category == "diagnostic", entity_id
         assert hass.states.get(entity_id).state == value, entity_id
 
+    # Hidden by default: the fan's raw details.
+    for name in ("motor_speed", "voltage", "current", "board_temperature", "restarts"):
+        entity = registry.async_get(f"sensor.bedroom_{name}")
+        assert entity is not None, name
+        assert entity.disabled_by is er.RegistryEntryDisabler.INTEGRATION, name
+        assert entity.entity_category == "diagnostic", name
+    details = entry.runtime_data.fan.details
+    assert (details.rpm, details.voltage, details.current, details.board_temp, details.restarts) == (
+        240, 158.8, 0.93, 24.0, 4
+    )
+
     runtime = hass.states.get("sensor.bedroom_runtime")
     assert runtime.attributes["unit_of_measurement"] == "h"
+    entity = registry.async_get("sensor.bedroom_runtime")
+    assert entity.disabled_by is None and entity.entity_category is None  # with the sensors
     assert round(float(runtime.state)) == 3206  # 11541641 s
     assert registry.async_get("sensor.bedroom_signal_strength").unique_id == (
-        f"{entry.data['address']}_signal_strength"
+        f"{entry.unique_id}_signal_strength"
     )
     for entity_id in ("sensor.bedroom_updated_last", "button.bedroom_identify",
                       "button.bedroom_update_status"):
@@ -212,7 +222,7 @@ async def test_connection_link_is_disabled_by_default_and_follows_the_link(
     entry = make_entry(hass, {"persistent": True})
     registry = er.async_get(hass)
     registry.async_get_or_create(
-        "binary_sensor", "atomberg_fan", f"{entry.data['address']}_connection_link",
+        "binary_sensor", "atomberg_fan", f"{entry.unique_id}_connection_link",
         config_entry=entry, suggested_object_id="bedroom_connection_link", disabled_by=None,
     )
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -496,11 +506,21 @@ async def test_a_failed_read_closes_the_link(hass, bluetooth, client, adverts):
 
 async def test_route_sensor_without_infrared(hass, bluetooth, client, adverts):
     await setup(hass, bluetooth)
-    sensor = "sensor.bedroom_route"
+    sensor = "sensor.bedroom_connection_route"
     entity = er.async_get(hass).async_get(sensor)
     assert entity.disabled_by is None and entity.entity_category == "diagnostic"
     assert hass.states.get(sensor).state == "bluetooth"  # in range (present at start)
-    assert hass.states.get("select.bedroom_route").state == "automatic"
+    assert hass.states.get(sensor).attributes["options"] == ["bluetooth", "wifi", "infrared"]
+    assert hass.states.get("select.bedroom_route") is None  # chosen in Configure
+
+
+async def test_route_sensor_shows_bluetooth_while_not_heard(hass, bluetooth, client, adverts):
+    entry = await setup(hass, bluetooth)
+    entry.runtime_data._async_handle_unavailable(service_info())
+    await hass.async_block_till_done()
+    assert hass.states.get("fan.bedroom").state == "unavailable"
+    assert hass.states.get("sensor.bedroom_connection_route").state == "bluetooth"  # the chosen route
+    assert hass.states.get("binary_sensor.bedroom_connection_status").state == "off"
 
 
 async def test_unconfirmed_command_shows_its_own_error(hass, bluetooth, client, adverts):
@@ -671,7 +691,7 @@ async def test_subscriptions_follow_each_reading(hass, bluetooth, client, advert
     entry = make_entry(hass, {})
     registry = er.async_get(hass)
     registry.async_get_or_create(
-        "sensor", "atomberg_fan", f"{entry.data['address']}_subscriptions",
+        "sensor", "atomberg_fan", f"{entry.unique_id}_subscriptions",
         config_entry=entry, suggested_object_id="bedroom_subscriptions", disabled_by=None,
     )
     assert await hass.config_entries.async_setup(entry.entry_id)

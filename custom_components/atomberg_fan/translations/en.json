@@ -2,23 +2,44 @@
   "config": {
     "flow_title": "{name}",
     "step": {
-      "confirm": {
-        "title": "Set up fan",
-        "description": "**{device}**\n\nHome Assistant will connect to the fan to set it up.\n\nChoose a connection mode (you can change this later under Configure):",
-        "data": {
-          "action": "Connection mode"
-        }
-      },
       "user": {
         "title": "Select fan",
-        "description": "Set up fans that weren't discovered automatically. Home Assistant will connect to the fan to set it up.{ignored_note}\n\nChoose a connection mode (you can change this later under Configure):",
+        "description": "Set up fans that weren't discovered automatically: fans heard over Bluetooth and on your network are listed, marked Bluetooth, Wi-Fi or both.{ignored_note}",
         "data": {
           "device": "Fan",
-          "address": "Bluetooth address",
-          "action": "Connection mode"
+          "address": "Bluetooth address"
         },
         "data_description": {
           "address": "Example 34:CD:B0:00:00:01"
+        }
+      },
+      "route": {
+        "title": "Set up fan",
+        "description": "**{device}**\n\nChoose the connection route Home Assistant uses to control the fan (you can change it later under Configure). Wi-Fi is picked when the fan was found on your network.",
+        "data": {
+          "route": "Connection route",
+          "action": "Next"
+        }
+      },
+      "bluetooth_settings": {
+        "title": "Bluetooth settings",
+        "description": "Home Assistant will connect to the fan to set it up.",
+        "data": {
+          "persistent": "Stay connected"
+        },
+        "data_description": {
+          "persistent": "Changes made with the remote show at once, but it uses one Bluetooth connection slot all the time. When off, it connects only to send a command or check the fan, and changes made with the remote show within about a minute."
+        }
+      },
+      "infrared_settings": {
+        "title": "Infrared settings",
+        "data": {
+          "ir_emitter": "Infrared emitter",
+          "ir_receiver": "Infrared receiver"
+        },
+        "data_description": {
+          "ir_emitter": "Sends the remote's buttons to the fan.",
+          "ir_receiver": "Optional: hears the fan's remote, so presses on it show in Home Assistant."
         }
       }
     },
@@ -27,13 +48,17 @@
       "no_reply": "The fan connected but didn't report its state.",
       "unknown": "Unexpected error.",
       "identify_failed": "Couldn't blink its LEDs: the fan didn't respond.",
+      "identify_route": "Infrared can't blink the fan's LEDs. Choose Bluetooth or Wi-Fi to identify the fan.",
       "invalid_address": "Enter an address like 34:CD:B0:00:00:01.",
-      "not_found": "No fan with this address is in range."
+      "not_found": "No fan with this address is in range.",
+      "not_found_bluetooth": "The fan isn't in range of a Bluetooth adapter or proxy. Choose Wi-Fi, or move an adapter or proxy closer and try again.",
+      "wifi_no_reply": "The fan isn't answering on your network. Check that it's connected to Wi-Fi, or choose Bluetooth."
     },
     "abort": {
       "already_configured": "This fan is already added.",
       "already_in_progress": "This fan is already being added.",
-      "not_supported": "This device isn't a supported fan."
+      "not_supported": "This device isn't a supported fan.",
+      "not_heard": "The device on your network isn't answering as a fan."
     },
     "progress": {
       "identifying": "Blinking its LEDs…"
@@ -42,11 +67,30 @@
   "options": {
     "step": {
       "init": {
+        "title": "Connection route",
+        "description": "Choose the connection route Home Assistant uses to control the fan. Saving reloads the fan.",
+        "data": {
+          "route": "Connection route"
+        }
+      },
+      "bluetooth": {
+        "title": "Bluetooth settings",
         "data": {
           "persistent": "Stay connected"
         },
         "data_description": {
-          "persistent": "Changes made with the remote show at once, but it uses one Bluetooth connection slot all the time (most proxies have three). When off, it connects only to send a command or check the fan, and changes made with the remote show within about a minute."
+          "persistent": "Changes made with the remote show at once, but it uses one Bluetooth connection slot all the time. When off, it connects only to send a command or check the fan, and changes made with the remote show within about a minute."
+        }
+      },
+      "infrared": {
+        "title": "Infrared settings",
+        "data": {
+          "ir_emitter": "Infrared emitter",
+          "ir_receiver": "Infrared receiver"
+        },
+        "data_description": {
+          "ir_emitter": "Sends the remote's buttons to the fan.",
+          "ir_receiver": "Optional: hears the fan's remote, so presses on it show in Home Assistant."
         }
       }
     }
@@ -98,26 +142,6 @@
           "breeze_2": "Breeze 2",
           "breeze_3": "Breeze 3"
         }
-      },
-      "ir_emitter": {
-        "name": "Infrared emitter",
-        "state": {
-          "none": "None"
-        }
-      },
-      "ir_receiver": {
-        "name": "Infrared receiver",
-        "state": {
-          "none": "None"
-        }
-      },
-      "route": {
-        "name": "Route",
-        "state": {
-          "automatic": "Automatic",
-          "bluetooth": "Bluetooth",
-          "infrared": "Infrared"
-        }
       }
     },
     "sensor": {
@@ -149,11 +173,11 @@
         "name": "Restarts"
       },
       "route": {
-        "name": "Route",
+        "name": "Connection route",
         "state": {
           "bluetooth": "Bluetooth",
-          "infrared": "Infrared",
-          "none": "None"
+          "wifi": "Wi-Fi",
+          "infrared": "Infrared"
         }
       },
       "subscriptions": {
@@ -211,17 +235,20 @@
     },
     "command_not_confirmed": {
       "message": "The fan didn't confirm the command."
-    },
-    "no_infrared_emitter": {
-      "message": "Choose an infrared emitter first."
     }
   },
   "selector": {
+    "route": {
+      "options": {
+        "bluetooth": "Bluetooth",
+        "wifi": "Wi-Fi",
+        "infrared": "Infrared"
+      }
+    },
     "action": {
       "options": {
-        "setup_on_demand": "Connect when needed: the fan is polled periodically, so there's no persistent connection. Changes made with the remote show within about a minute.",
-        "setup_persistent": "Stay connected: a persistent connection. Changes made with the remote show at once, but it uses one Bluetooth connection slot all the time.",
-        "identify": "Identify: just blink its LEDs first."
+        "set_up": "Set up: continue to the route's settings.",
+        "identify": "Identify: just blink its LEDs first, over the route chosen."
       }
     }
   }

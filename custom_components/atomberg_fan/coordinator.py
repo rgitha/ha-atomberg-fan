@@ -1,48 +1,48 @@
 """When to read the fan, and its entities' updates.
 
-The fan is read about once a minute while it is in range: every
+Each fan uses one route, chosen in Configure: Bluetooth, Wi-Fi or Infrared.
+The coordinator holds the route list (one entry for now, so a preferred route
+and a fallback can be added later) and runs the route in use: commands,
+background reads and, for Bluetooth, the Stay connected link. With Wi-Fi or
+Infrared, no Bluetooth link is opened.
+
+``BluetoothFanCoordinator`` serves the Bluetooth route (Home Assistant's
+Bluetooth coordinator: advertisements, being heard). ``LocalFanCoordinator``
+serves Wi-Fi (the fan's broadcasts) and Infrared (the emitter).
+
+The fan is read about once a minute while it is heard: every
 ``CHECK_INTERVAL`` seconds, a read is started when the last successful read
 (from any source) and the last background attempt are older than
-``STALE_AFTER``. Home Assistant passes on an advertisement only when its
-contents change, and the fan's never do (just its name), so a timer is
-needed; an advertisement that does come through (the fan heard again after a
-gap) also starts a read when one is due. A fan heard again after it was gone
-is read straight away. After failed background reads in a
-row, the next waits ``FAILED_READ_BACKOFF`` (2, 3, then 5 minutes), so a fan
-that can't be reached doesn't keep a proxy busy; any successful exchange
-(a read, a command, Update status) resets it.
+``STALE_AFTER``. A fan heard again after it was gone is read straight away.
+After failed background reads in a row, the next waits
+``FAILED_READ_BACKOFF`` (2, 3, then 5 minutes); any successful exchange (a
+read, a command, Update status) resets it.
 
-Changes the fan reports while the link is open (commands, the remote) update
-the entities straight away. With Stay connected, the link stays open, so
-every change shows at once; the fan is still read once a minute, for its
-extra details, and straight away when the link drops after a good read.
+Over Bluetooth, changes the fan reports while the link is open (commands, the
+remote) update the entities straight away; with Stay connected the link
+stays open, so every change shows at once. Over Wi-Fi, every state broadcast
+updates the entities straight away, and counts as a full read at most once a
+minute, so the minute read only goes out when broadcasts don't carry the
+state. Over Infrared, presses are assumed to work and a receiver's presses
+update the controls; the fan isn't read. The last known state is saved per
+fan whenever it changes, so Infrared starts from it after a reload or a
+restart.
 
 Background reads run one at a time across all fans (``_BACKGROUND_READS``),
-so fans that fall due together (they all start with Home Assistant) don't
-all connect at once through one proxy. Commands, Update status and Identify
-never wait for it.
-
-The Route setting is Automatic or one fixed route. Automatic sends a
-command by the best route set up (Bluetooth, then infrared), and by the next
-only if one failed before anything was sent: a command that may have acted is
-never sent again another way (a toggle would undo it). Bluetooth is skipped
-when the fan isn't heard and another route remains. A fixed route is the only
-one used, for commands and status: fixed to infrared, the fan isn't connected
-or read over Bluetooth; fixed to Bluetooth, the infrared emitter and receiver
-aren't used.
+so fans that fall due together don't all connect at once through one proxy.
+Commands, Update status and Identify never wait for it.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
-
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from bluetooth_data_tools import monotonic_time_coarse
 
-from .aioatombergfan import AtombergFan, DeviceBusy, FanState, NotConnected
+from .aioatombergfan import AtombergFan, AtombergWifiFan, FanState
 
 from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth.active_update_coordinator import (
@@ -57,20 +57,19 @@ from .const import (
     CHECK_INTERVAL,
     CONF_IR_EMITTER,
     CONF_IR_RECEIVER,
-    CONF_ROUTE,
     DOMAIN,
     FAILED_READ_BACKOFF,
-    ROUTE_BLUETOOTH,
-    ROUTE_INFRARED,
-    ROUTE_NONE,
-    ROUTES,
     JUST_NOW_FOR,
+    ROUTE_INFRARED,
+    ROUTE_WIFI,
     STALE_AFTER,
     UPDATED_LAST_JUST_NOW,
     UPDATED_LAST_OLDEST,
     UPDATED_LAST_STEPS,
+    entry_route,
 )
 from .ir_route import IrRoute, IrUnavailable
+from . import saved_state
 
 if TYPE_CHECKING:
     from . import AtombergFanConfigEntry
@@ -80,24 +79,24 @@ _LOGGER = logging.getLogger(__name__)
 # One background read at a time, across all fans.
 _BACKGROUND_READS: HassKey[asyncio.Lock] = HassKey(f"{DOMAIN}_background_reads")
 
+FanController = AtombergFan | AtombergWifiFan
 
-class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
-    """Reads one fan when due, and tells its entities of changes."""
 
-    def __init__(
-        self, hass: HomeAssistant, entry: AtombergFanConfigEntry, fan: AtombergFan
-    ) -> None:
-        super().__init__(
-            hass,
-            _LOGGER,
-            address=fan.address,
-            mode=bluetooth.BluetoothScanningMode.PASSIVE,
-            needs_poll_method=self._needs_poll,
-            poll_method=self._poll,
-            connectable=True,
-        )
+class AtombergFanCoordinator:
+    """What every route shares: the route list, commands, reads, Updated
+    last and the entities' updates. Subclasses say whether the route in use
+    hears the fan, and how a read is started."""
+
+    hass: HomeAssistant
+    config_entry: AtombergFanConfigEntry
+    fan: FanController
+    _last_poll: float | None
+
+    def _setup_common(self, entry: AtombergFanConfigEntry, fan: FanController) -> None:
         self.config_entry = entry
         self.fan = fan
+        # The routes to use, best first: one for now.
+        self.routes: list[str] = [entry_route(entry.options, entry.data)]
         self.last_update: datetime | None = None  # the last full read (Updated last)
         self._last_full_read: float | None = None  # fan.last_read when last_update was set
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -107,19 +106,58 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._updated_last_shown: str | None = None  # Updated last, as entities last saw it
         self._user_read = False  # a read the user asked for is in progress
         self._just_read: datetime | None = None  # last_update of the last such read
-        self.ir = IrRoute(hass, fan, self.async_update_listeners)
-        self._last_route: str | None = None  # the route of the last command sent
-        self._fixed_route: str | None = None  # as last applied
+        self.ir = IrRoute(self.hass, fan, self.async_update_listeners)
+        self.saved = saved_state.async_get(self.hass, entry.entry_id)
+
+    # ------------------------------------------------------------- routes
+    @property
+    def route(self) -> str:
+        """The route in use: the first in the list."""
+        return self.routes[0]
+
+    @property
+    def reads_used(self) -> bool:
+        """The route reads the fan (Bluetooth and Wi-Fi; not Infrared)."""
+        return self.route != ROUTE_INFRARED
+
+    @property
+    def route_available(self) -> bool:
+        """The route in use hears the fan (Infrared: the emitter is usable)."""
+        raise NotImplementedError
+
+    @property
+    def reachable(self) -> bool:
+        """Connection status: False when the route in use doesn't hear the
+        fan or the last exchange with it failed (Infrared: the emitter)."""
+        if self.route == ROUTE_INFRARED:
+            return self.route_available
+        return self.route_available and self.fan.exchange_ok is not False
 
     @property
     def state(self) -> FanState | None:
         return self.fan.state
 
-    @callback
-    def async_start(self) -> CALLBACK_TYPE:
-        """Follow advertisements, the fan's own reports, and the read timer."""
-        self._unsubs = [
-            super().async_start(),
+    async def async_command(
+        self,
+        command: Callable[[], Awaitable[object]],
+        infrared: Callable[[FanState | None], list[str]] | None = None,
+    ) -> None:
+        """Send a command by the route in use. ``infrared`` gives the buttons
+        to press; None if the command has no infrared code."""
+        if self.route == ROUTE_INFRARED:
+            if infrared is None:
+                raise IrUnavailable("the command has no infrared code")
+            await self.ir.async_press(infrared(self.fan.state))
+        else:
+            await command()
+        _LOGGER.debug("%s: command sent by %s", self.fan.address, self.route)
+
+    # ------------------------------------------------------------- start
+    def _common_unsubs(self) -> list[CALLBACK_TYPE]:
+        options = self.config_entry.options
+        if self.route == ROUTE_INFRARED:
+            self.ir.async_set(options.get(CONF_IR_EMITTER), options.get(CONF_IR_RECEIVER))
+        return [
             self.fan.add_callback(self._on_state),
             self.fan.add_command_callback(self._on_command),
             self.fan.add_link_callback(self._on_link),
@@ -130,99 +168,6 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             ),
             self.ir.async_stop,
         ]
-        self.async_ir_settings_changed()
-        return self.async_stop_reads
-
-    @callback
-    def async_ir_settings_changed(self) -> None:
-        """The Route setting, or the emitter or receiver chosen, changed (or
-        was renamed)."""
-        options = self.config_entry.options
-        if self.fixed_route == ROUTE_BLUETOOTH:
-            self.ir.async_set(None, None)  # not used
-        else:
-            self.ir.async_set(options.get(CONF_IR_EMITTER), options.get(CONF_IR_RECEIVER))
-        self._last_route = None
-        previous, self._fixed_route = self._fixed_route, self.fixed_route
-        if self._fixed_route == ROUTE_INFRARED and previous != ROUTE_INFRARED:
-            self.config_entry.async_create_background_task(
-                self.hass, self.fan.async_disconnect(), "atomberg_fan disconnect"
-            )
-        elif previous == ROUTE_INFRARED and self._fixed_route != ROUTE_INFRARED:
-            self._async_check()  # Bluetooth again: read (and with Stay connected, connect)
-        self.async_update_listeners()
-
-    @property
-    def fixed_route(self) -> str | None:
-        """The only route to use, or None for Automatic."""
-        route = self.config_entry.options.get(CONF_ROUTE)
-        return route if route in ROUTES else None
-
-    @property
-    def bluetooth_used(self) -> bool:
-        return self.fixed_route != ROUTE_INFRARED
-
-    def _routes(self, infrared: bool = True) -> list[str]:
-        """The routes for a command, in order."""
-        if (fixed := self.fixed_route) is not None:
-            return [] if fixed == ROUTE_INFRARED and not infrared else [fixed]
-        routes = [ROUTE_BLUETOOTH]
-        if infrared and self.ir.emitter is not None:
-            routes.append(ROUTE_INFRARED)
-        return routes
-
-    def _usable(self, route: str) -> bool:
-        return self.ir.available if route == ROUTE_INFRARED else self._available
-
-    @property
-    def reachable(self) -> bool:
-        """Connection status: False when the fan isn't heard or the last
-        exchange with it failed."""
-        return self._available and self.fan.exchange_ok is not False
-
-    @property
-    def route_in_use(self) -> str:
-        """The route of the last command, while it's available; else the
-        first available one (the Route sensor)."""
-        usable = [r for r in self._routes() if self._usable(r)]
-        if self._last_route in usable:
-            return self._last_route  # type: ignore[return-value]
-        return usable[0] if usable else ROUTE_NONE
-
-    async def async_command(
-        self,
-        bluetooth: Callable[[], Awaitable[object]],
-        infrared: Callable[[FanState | None], list[str]] | None = None,
-    ) -> None:
-        """Send a command by the first route that can take it (see the
-        module docstring). ``infrared`` gives the buttons to press; None if
-        the command has no infrared code."""
-        routes = self._routes(infrared is not None)
-        if not routes:
-            raise IrUnavailable("the command has no infrared code")
-        error: Exception | None = None
-        for index, route in enumerate(routes):
-            last = index == len(routes) - 1
-            try:
-                if route == ROUTE_INFRARED:
-                    assert infrared is not None
-                    await self.ir.async_press(infrared(self.fan.state))
-                else:
-                    if not self._available and not last:
-                        raise NotConnected(f"{self.address} isn't heard")
-                    await bluetooth()
-                _LOGGER.debug("%s: command sent by %s", self.address, route)
-                if route != self._last_route:
-                    self._last_route = route
-                    self.async_update_listeners()
-                return
-            except (IrUnavailable, NotConnected, DeviceBusy) as err:
-                error = err  # nothing was sent: try the next route
-                if not last:
-                    _LOGGER.debug("%s: %s didn't send (%s); trying the next route",
-                                  self.address, route, err)
-        assert error is not None
-        raise error
 
     @callback
     def async_stop_reads(self) -> None:
@@ -231,24 +176,28 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         unsubs, self._unsubs = self._unsubs, []
         for unsub in unsubs:
             unsub()
-        self._debounced_poll.async_cancel()
 
+    # ------------------------------------------------------- fan's reports
     @callback
     def _on_state(self, _state: FanState) -> None:
         """The fan reported its state. Updated last follows full reads only
-        (a background read, Update status, Identify): a command's
-        confirmation reports just the controls, not the extra details."""
+        (a background read, Update status, Identify, a Wi-Fi state broadcast
+        at most once a minute): a command's confirmation over Bluetooth
+        reports just the controls, not the extra details."""
         if self.fan.last_read is not None and self.fan.last_read != self._last_full_read:
             self._last_full_read = self.fan.last_read
             self.last_update = dt_util.utcnow()
             self._just_read = self.last_update if self._user_read else None
             self._updated_last_shown = self.updated_last  # written just below
+        self.saved.async_save(self.fan.state)
         self.async_update_listeners()
 
     @callback
     def _on_command(self, _fields: dict[str, object]) -> None:
-        """A command was acknowledged: its controls show it. Not a report
-        from the fan, so Updated last stays as it is."""
+        """A command was acknowledged (or, over Infrared, sent or heard from
+        the remote): its controls show it. Not a report from the fan, so
+        Updated last stays as it is."""
+        self.saved.async_save(self.fan.state)
         self.async_update_listeners()
 
     @callback
@@ -263,21 +212,21 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         if not up:
             self._async_check()  # Stay connected: reconnect after a drop
 
+    # --------------------------------------------------------------- reads
     def _is_due(self) -> bool:
         if self._stopped or self.hass.state is not CoreState.running:
             return False
-        if not self.bluetooth_used:  # fixed to infrared
+        if not self.reads_used:  # Infrared: nothing to read
             return False
-        if not self._available:  # not heard: out of range
+        if not self.route_available:  # not heard
             return False
         if self._read_when_heard:
             return True  # heard again after being gone: it may have changed meanwhile
         if self.fan.persistent and not self.fan.connected and not self._failed_reads:
             return True  # the link dropped, and the last background read didn't fail
-        # Due a minute after the last successful full read (a background
-        # read or Update status) or the last background attempt, whichever
-        # is later, so a recent read pushes the next one back. After failed
-        # attempts in a row, longer: FAILED_READ_BACKOFF.
+        # Due a minute after the last successful full read or the last
+        # background attempt, whichever is later. After failed attempts in a
+        # row, longer: FAILED_READ_BACKOFF.
         times = [t for t in (self.fan.last_read, self._last_poll) if t is not None]
         if not times:
             return True
@@ -310,18 +259,84 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         return UPDATED_LAST_OLDEST
 
     @callback
-    def _async_check(self, _now: datetime | None = None) -> None:
-        """Update Updated last when its step has changed, then start a read if
-        one is due, through the latest adapter or proxy."""
+    def _check_updated_last(self) -> None:
         if (value := self.updated_last) != self._updated_last_shown:
             self._updated_last_shown = value
             self.async_update_listeners()
+
+    @callback
+    def _async_check(self, _now: datetime | None = None) -> None:
+        raise NotImplementedError
+
+    async def _background_read(self) -> None:
+        """One background read, one at a time across all fans."""
+        lock = self.hass.data.setdefault(_BACKGROUND_READS, asyncio.Lock())
+        async with lock:
+            if not self._is_due():
+                return  # read meanwhile (Update status), or stopped
+            self._read_when_heard = False  # one attempt; after that, the usual timing
+            try:
+                await self.fan.async_refresh()
+            except Exception:  # noqa: BLE001 - logged by the device code
+                self._failed_reads += 1
+                wait = FAILED_READ_BACKOFF[min(self._failed_reads, len(FAILED_READ_BACKOFF)) - 1]
+                _LOGGER.debug(
+                    "%s: background read failed (%d in a row); next one in %g s",
+                    self.fan.address, self._failed_reads, wait,
+                )
+
+    def async_update_listeners(self) -> None:
+        raise NotImplementedError
+
+
+class BluetoothFanCoordinator(AtombergFanCoordinator, ActiveBluetoothDataUpdateCoordinator[None]):
+    """The Bluetooth route: Home Assistant's Bluetooth coordinator says
+    whether the fan is heard."""
+
+    def __init__(
+        self, hass: HomeAssistant, entry: AtombergFanConfigEntry, fan: AtombergFan
+    ) -> None:
+        ActiveBluetoothDataUpdateCoordinator.__init__(
+            self,
+            hass,
+            _LOGGER,
+            address=fan.address,
+            mode=bluetooth.BluetoothScanningMode.PASSIVE,
+            needs_poll_method=self._needs_poll,
+            poll_method=self._poll,
+            connectable=True,
+        )
+        self._setup_common(entry, fan)
+
+    @property
+    def route_available(self) -> bool:
+        return self._available
+
+    @callback
+    def async_start(self) -> CALLBACK_TYPE:
+        """Follow advertisements, the fan's own reports, and the read timer."""
+        self._unsubs = [ActiveBluetoothDataUpdateCoordinator.async_start(self), *self._common_unsubs()]
+        return self.async_stop_reads
+
+    @callback
+    def async_stop_reads(self) -> None:
+        super().async_stop_reads()
+        self._debounced_poll.async_cancel()
+
+    def async_update_listeners(self) -> None:
+        ActiveBluetoothDataUpdateCoordinator.async_update_listeners(self)
+
+    @callback
+    def _async_check(self, _now: datetime | None = None) -> None:
+        """Update Updated last when its step has changed, then start a read if
+        one is due, through the latest adapter or proxy."""
+        self._check_updated_last()
         if not self._is_due():
             return
         info = bluetooth.async_last_service_info(self.hass, self.address, connectable=True)
         if info is None:
             return
-        self.fan.set_ble_device(info.device)
+        self.fan.set_ble_device(info.device)  # type: ignore[union-attr]
         self._last_service_info = info
         _LOGGER.debug("%s: a read is due", self.address)
         self._debounced_poll.async_schedule_call()
@@ -335,7 +350,7 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         # Not the base class's: it writes every entity on every advertisement
         # (several a second). Entities follow the fan's state reports, and
         # being heard again after a gap.
-        self.fan.set_ble_device(service_info.device)  # the adapter or proxy that hears it now
+        self.fan.set_ble_device(service_info.device)  # type: ignore[union-attr]
         self._last_service_info = service_info
         if not self._available:
             _LOGGER.info("%s is heard again; its entities are available", self.address)
@@ -350,7 +365,7 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
     ) -> None:
         _LOGGER.info("%s is no longer heard; its entities are unavailable", self.address)
         self._read_when_heard = True
-        super()._async_handle_unavailable(service_info)
+        ActiveBluetoothDataUpdateCoordinator._async_handle_unavailable(self, service_info)
 
     def _needs_poll(
         self,
@@ -360,17 +375,104 @@ class AtombergFanCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         return self._is_due()
 
     async def _poll(self, _service_info: bluetooth.BluetoothServiceInfoBleak) -> None:
-        lock = self.hass.data.setdefault(_BACKGROUND_READS, asyncio.Lock())
-        async with lock:
-            if not self._is_due():
-                return  # read meanwhile (Update status), or stopped
-            self._read_when_heard = False  # one attempt; after that, the usual timing
-            try:
-                await self.fan.async_refresh()
-            except Exception:  # noqa: BLE001 - logged by the device code
-                self._failed_reads += 1
-                wait = FAILED_READ_BACKOFF[min(self._failed_reads, len(FAILED_READ_BACKOFF)) - 1]
-                _LOGGER.debug(
-                    "%s: background read failed (%d in a row); next one in %g s",
-                    self.address, self._failed_reads, wait,
-                )
+        await self._background_read()
+
+
+class LocalFanCoordinator(AtombergFanCoordinator):
+    """The Wi-Fi route (the fan's broadcasts say it's heard) and the
+    Infrared route (the emitter's availability)."""
+
+    def __init__(
+        self, hass: HomeAssistant, entry: AtombergFanConfigEntry, fan: AtombergWifiFan
+    ) -> None:
+        self.hass = hass
+        self._listeners: dict[CALLBACK_TYPE, tuple[CALLBACK_TYPE, Any]] = {}
+        self._last_poll = None
+        self._read_task: asyncio.Task[None] | None = None
+        self._heard_shown = False  # Wi-Fi: heard, as entities last saw it
+        self._setup_common(entry, fan)
+
+    @property
+    def address(self) -> str:
+        return self.fan.address
+
+    @property
+    def available(self) -> bool:
+        return self.route_available
+
+    @property
+    def route_available(self) -> bool:
+        if self.route == ROUTE_WIFI:
+            return self.fan.heard  # type: ignore[union-attr]
+        if self.route == ROUTE_INFRARED:
+            return self.ir.available
+        return False
+
+    @callback
+    def async_add_listener(
+        self, update_callback: CALLBACK_TYPE, context: Any = None
+    ) -> Callable[[], None]:
+        def remove() -> None:
+            self._listeners.pop(remove)
+
+        self._listeners[remove] = (update_callback, context)
+        return remove
+
+    @callback
+    def async_update_listeners(self) -> None:
+        for update_callback, _context in list(self._listeners.values()):
+            update_callback()
+
+    @callback
+    def async_start(self) -> CALLBACK_TYPE:
+        self._unsubs = self._common_unsubs()
+        if self.route == ROUTE_WIFI:
+            fan: AtombergWifiFan = self.fan  # type: ignore[assignment]
+            self._unsubs.append(fan.add_heard_callback(self._on_heard))
+            fan.start()
+            self._unsubs.append(fan.stop)
+        self.async_update_listeners()  # the entities were added before the route was set
+        return self.async_stop_reads
+
+    @callback
+    def async_stop_reads(self) -> None:
+        super().async_stop_reads()
+        if self._read_task is not None:
+            self._read_task.cancel()
+            self._read_task = None
+
+    @callback
+    def _on_heard(self) -> None:
+        """Heard on the network after not being heard."""
+        if not self._heard_shown:
+            self._heard_shown = True
+            _LOGGER.info("%s is heard again on the network; its entities are available",
+                         self.fan.address)
+            self.async_update_listeners()
+        self._start_read_if_due()
+
+    @callback
+    def _async_check(self, _now: datetime | None = None) -> None:
+        """Every CHECK_INTERVAL: Updated last, being heard, and a read if due."""
+        self._check_updated_last()
+        if self.route == ROUTE_WIFI:
+            heard = self.route_available
+            if heard != self._heard_shown:
+                self._heard_shown = heard
+                if not heard:
+                    _LOGGER.info("%s is no longer heard on the network; its entities are "
+                                 "unavailable", self.fan.address)
+                    self._read_when_heard = True
+                self.async_update_listeners()
+        self._start_read_if_due()
+
+    @callback
+    def _start_read_if_due(self) -> None:
+        if self._read_task is not None and not self._read_task.done():
+            return
+        if not self._is_due():
+            return
+        self._last_poll = monotonic_time_coarse()
+        self._read_task = self.config_entry.async_create_background_task(
+            self.hass, self._background_read(), "atomberg_fan background read"
+        )

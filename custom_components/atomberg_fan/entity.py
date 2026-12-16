@@ -12,18 +12,23 @@ from homeassistant.components.bluetooth.passive_update_coordinator import (
 )
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, DeviceInfo
+from homeassistant.helpers.device_registry import (
+    CONNECTION_BLUETOOTH,
+    CONNECTION_NETWORK_MAC,
+    DeviceInfo,
+)
 
-from .const import CONF_SERIES, DOMAIN
+from .aioatombergfan.wifi import format_device_id
+from .const import CONF_DEVICE_ID, CONF_SERIES, DOMAIN, ROUTE_INFRARED
 from .coordinator import AtombergFanCoordinator
 from .ir_route import IrUnavailable
 
 _LOGGER = logging.getLogger(__name__)
 
 
-class AtombergFanEntity(PassiveBluetoothCoordinatorEntity[AtombergFanCoordinator]):
-    """An entity of one fan. Available while the fan is heard; values not read
-    yet show as unknown."""
+class AtombergFanEntity(PassiveBluetoothCoordinatorEntity[AtombergFanCoordinator]):  # type: ignore[type-var]
+    """An entity of one fan, on whichever route it uses. Available while the
+    route in use hears the fan; values not read yet show as unknown."""
 
     _attr_has_entity_name = True
     _key: str
@@ -32,12 +37,19 @@ class AtombergFanEntity(PassiveBluetoothCoordinatorEntity[AtombergFanCoordinator
     def __init__(self, coordinator: AtombergFanCoordinator) -> None:
         super().__init__(coordinator)
         entry = coordinator.config_entry
-        address: str = entry.data[CONF_ADDRESS]
+        address: str | None = entry.data.get(CONF_ADDRESS)
+        device_id: str | None = entry.data.get(CONF_DEVICE_ID)
         series: str | None = entry.data.get(CONF_SERIES)
         self._model: Model = model(series)
-        self._attr_unique_id = f"{address}_{self._key}"
+        self._attr_unique_id = f"{device_id or address}_{self._key}"
+        connections: set[tuple[str, str]] = set()
+        if address:
+            connections.add((CONNECTION_BLUETOOTH, address))
+        if device_id:
+            connections.add((CONNECTION_NETWORK_MAC, format_device_id(device_id).lower()))
         self._attr_device_info = DeviceInfo(
-            connections={(CONNECTION_BLUETOOTH, address)},
+            identifiers={(DOMAIN, device_id)} if device_id else set(),
+            connections=connections,
             manufacturer="Atomberg",
             model=self._model.name,
             model_id=series,
@@ -55,21 +67,20 @@ class AtombergFanEntity(PassiveBluetoothCoordinatorEntity[AtombergFanCoordinator
 
     @property
     def available(self) -> bool:
-        """By Bluetooth (unless fixed to infrared) or infrared (for controls
-        that work over it)."""
+        """While the route in use hears the fan; with Infrared, only for
+        controls that work over it, while the emitter is usable."""
         coordinator = self.coordinator
-        if coordinator.bluetooth_used and super().available:
-            return True
-        return self._infrared and coordinator.ir.available
+        if coordinator.route == ROUTE_INFRARED and not self._infrared:
+            return False
+        return coordinator.route_available
 
     async def _route(
         self,
-        bluetooth: Callable[[], Awaitable[object]],
+        command: Callable[[], Awaitable[object]],
         infrared: Callable[[FanState | None], list[str]] | None = None,
     ) -> None:
-        """A command that can go by infrared too: by the first route that
-        takes it."""
-        await self._send(self.coordinator.async_command(bluetooth, infrared))
+        """A command that can go by infrared too: by the route in use."""
+        await self._send(self.coordinator.async_command(command, infrared))
 
     async def _send(self, command: Awaitable[object]) -> None:
         """Run a command or a read someone asked for. A command returns once
@@ -93,9 +104,9 @@ class AtombergFanEntity(PassiveBluetoothCoordinatorEntity[AtombergFanCoordinator
     async def async_update(self) -> None:
         """update_entity: read the fan now (sharing a read in progress).
         Home Assistant only logs a failure, so it is logged here briefly."""
-        if not self.coordinator.bluetooth_used:
+        if not self.coordinator.reads_used:
             _LOGGER.warning(
-                "Could not update %s: the route is fixed to infrared",
+                "Could not update %s: the route is Infrared, which can't read the fan",
                 self.coordinator.fan.address,
             )
             return

@@ -35,20 +35,6 @@
       },
       "breeze_mode": {
         "default": "mdi:weather-windy"
-      },
-      "ir_emitter": {
-        "default": "mdi:remote"
-      },
-      "ir_receiver": {
-        "default": "mdi:remote-tv"
-      },
-      "route": {
-        "default": "mdi:routes",
-        "state": {
-          "automatic": "mdi:routes",
-          "bluetooth": "mdi:bluetooth",
-          "infrared": "mdi:remote"
-        }
       }
     },
     "button": {
@@ -79,6 +65,7 @@
         "default": "mdi:routes",
         "state": {
           "bluetooth": "mdi:bluetooth",
+          "wifi": "mdi:wifi",
           "infrared": "mdi:remote",
           "none": "mdi:lan-disconnect"
         }
