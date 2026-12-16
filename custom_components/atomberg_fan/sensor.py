@@ -150,7 +150,7 @@ class AtombergSignal(AtombergFanEntity, SensorEntity):
     @property
     def native_value(self) -> int | None:
         info = bluetooth.async_last_service_info(
-            self.hass, self.coordinator.address, connectable=True
+            self.hass, self.coordinator.fan.address, connectable=True
         )
         return None if info is None else info.rssi
 

@@ -72,7 +72,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AtombergFanConfigEntry) 
             if address
             else None
         )
-        if ble_device is None:
+        if ble_device is None or not address:
             raise ConfigEntryNotReady(
                 translation_domain=DOMAIN,
                 translation_key="not_found",

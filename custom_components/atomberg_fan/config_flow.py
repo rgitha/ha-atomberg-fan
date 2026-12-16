@@ -19,7 +19,7 @@ import re
 from typing import Any
 
 from bleak.exc import BleakError
-import voluptuous as vol
+import probatio as vol
 
 from homeassistant.components.bluetooth import (
     BluetoothServiceInfoBleak,
@@ -270,6 +270,7 @@ class AtombergFanConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._form_values = dict(user_input)
             choice = user_input.get(CONF_DEVICE, OTHER)
+            found: _Found | None
             if choice == OTHER:
                 # format_mac returns anything it can't parse unchanged.
                 address = format_mac(str(user_input.get(CONF_ADDRESS, "")).strip())
@@ -307,6 +308,7 @@ class AtombergFanConfigFlow(ConfigFlow, domain=DOMAIN):
         }
         by_id: dict[str, _Found] = {}
         ignored_heard = False
+        found: _Found | None
         for info in async_discovered_service_info(self.hass, connectable=True):
             found = _from_bluetooth(info)
             if found.device_id is None:

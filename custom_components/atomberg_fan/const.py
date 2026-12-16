@@ -63,5 +63,5 @@ def entry_route(options: Mapping[str, Any], data: Mapping[str, Any]) -> str:
     known, else Wi-Fi."""
     route = options.get(CONF_ROUTE)
     if route in ROUTES:
-        return route
+        return str(route)
     return ROUTE_BLUETOOTH if data.get("address") else ROUTE_WIFI

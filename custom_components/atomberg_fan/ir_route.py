@@ -14,7 +14,7 @@ import logging
 
 from infrared_protocols.commands.nec import NECCommand
 
-from .aioatombergfan import AtombergFan, ir
+from .aioatombergfan import AtombergFan, AtombergWifiFan, ir
 
 from homeassistant.components.infrared import (
     InfraredReceivedSignal,
@@ -40,7 +40,10 @@ class IrRoute:
     """One fan's infrared emitter and receiver."""
 
     def __init__(
-        self, hass: HomeAssistant, fan: AtombergFan, on_change: Callable[[], None]
+        self,
+        hass: HomeAssistant,
+        fan: AtombergFan | AtombergWifiFan,
+        on_change: Callable[[], None],
     ) -> None:
         self.hass = hass
         self.fan = fan
