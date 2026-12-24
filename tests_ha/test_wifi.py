@@ -36,8 +36,10 @@ async def hear(hass, network, ip=WIFI_IP):
 
 
 async def test_wifi_route_waits_to_hear_the_fan(hass, network, client, wifi_clock):
-    fan = network.add(FakeWifiFan())
     entry = await setup_wifi(hass, network)
+    # Added after setup, so the listener's start sends no beacon from it: how
+    # soon a beacon during setup is heard depends on timing.
+    fan = network.add(FakeWifiFan())
     assert len(network.listeners) == 1  # the listener runs for this fan
     assert hass.states.get("fan.bedroom").state == "unavailable"
     assert hass.states.get("sensor.bedroom_connection_route").state == "wifi"  # the chosen route, though not heard yet
